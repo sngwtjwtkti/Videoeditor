@@ -1,7 +1,7 @@
 FROM python:3.12-slim
 
 # ffmpeg (Debian's build includes libass for burned-in captions) + fontconfig for the bundled fonts
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg fontconfig libgl1 libglib2.0-0 \
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg fontconfig libgl1 libglib2.0-0 libegl1 libgles2 \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
