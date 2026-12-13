@@ -36,7 +36,7 @@ raw talking clip  →  pauses + "um"s cut  →  punch-in zooms  →  word-by-wor
 Every push to `main` runs the tests, then deploys with `modal deploy modal_app.py` (GitHub Action).
 
 - **App:** UI + API (`web`), `prepare_job` and `render_job` each run in their own Modal container and scale to zero.
-- **Files:** Modal Volume `cutroom-data`. **Rows:** Supabase. **Keys:** Modal Secret `cutroom`.
+- **Files:** Modal Volume `cutroom-data`. **Rows:** Supabase. **Keys:** Modal Secret `Videoeditor`.
 - **Lock:** the app asks for an access key (stored in Supabase table `app_config`, key `access_key`).
 - **Cost guard rails:** at most 3 render containers and 2 web containers, 30-minute job timeout, 1 retry.
 - GitHub needs only `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET` (repository secrets).
