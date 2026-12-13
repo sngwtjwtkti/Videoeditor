@@ -170,4 +170,6 @@ def respond(message: str, edl: dict, analysis: dict, plan, history: list[dict] |
 
 def direct(edl: dict, analysis: dict, plan) -> dict:
     """Claude makes the first edit itself (before the user says anything)."""
-    return _call(analysis, _state_block(edl, plan) + "\n\nMake the first edit now.", DIRECTOR)
+    # director brief goes in the uncached part so the cached prefix (tools + system + transcript) is the same
+    # one every later chat message reads
+    return _call(analysis, DIRECTOR + "\n\n" + _state_block(edl, plan) + "\n\nMake the first edit now.")
