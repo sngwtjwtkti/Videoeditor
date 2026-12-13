@@ -39,6 +39,17 @@ Allowed values:
 - color: brightness -0.5..0.5, contrast 0.5..2, saturation 0..3, warmth -1..1, auto true/false
 - zooms: enabled, on_cuts, cut_scale 1-1.6, emphasis, emphasis_scale 1-1.8
 - logo: enabled, position top-left|top-right|bottom-left|bottom-right, size 0.04-0.5, opacity
+- look.preset: none|cinematic|warm|cool|vintage|bw|vibrant|moody|teal_orange|pastel; look.intensity 0-1.5
+- effects: grain 0-1, vignette 0-1, vhs bool, film bool
+- background.mode none|blur|color (+ background.color hex); chroma.enabled (green screen); privacy.blur_faces
+- stabilize bool; rotate degrees (-20..20)
+- progress_bar.enabled; emojis.enabled (+ emojis.words {{word_id: emoji_name}})
+- title {{enabled, text, duration}}; lower_third {{enabled, name, subtitle, at (source s), duration}}; cta {{enabled, text}}
+- cuts.hook_first bool; cuts.pace calm|normal|fast|hyper; cuts.jcut seconds (-0.5..0.5); cuts.drop_bad_clips
+- speed_ramps [{{at (source s), duration, speed}}]; freezes [{{at, duration}}]; reverses [{{at, duration}}] (set the whole list)
+- zooms.interrupts seconds (0=off), zooms.beat_sync; captions.avoid_faces
+- audio.enhance (noise clean-up), audio.bleep (+ audio.bleep_words), audio.sfx; music.fit_to_bars
+- export.resolution 720p|1080p|1440p|4k
 """
 
 TOOL = {
@@ -75,7 +86,8 @@ def _context(edl: dict, analysis: dict, plan) -> str:
             f"\n\nCurrent EDL:\n{json.dumps(lean, separators=(',', ':'))}")
 
 
-def respond(message: str, edl: dict, analysis: dict, plan, history: list[dict] | None = None) -> dict:
+def respond(message: str, edl: dict, analysis: dict, plan, history: list[dict] | None = None,
+            at: float | None = None) -> dict:
     import anthropic
 
     client = anthropic.Anthropic()
@@ -94,7 +106,8 @@ def respond(message: str, edl: dict, analysis: dict, plan, history: list[dict] |
             clean.append(dict(mm))
     if clean and clean[-1]["role"] == "user":
         clean.append({"role": "assistant", "content": "Okay."})
-    clean.append({"role": "user", "content": f"{_context(edl, analysis, plan)}\n\nUser request: {message}"})
+    where = f"\nThe user's player is paused at output second {at:.1f} (\"this\"/\"here\" means that moment).\n" if at is not None else ""
+    clean.append({"role": "user", "content": f"{_context(edl, analysis, plan)}{where}\n\nUser request: {message}"})
     resp = client.messages.create(model=MODEL, max_tokens=1500, system=SYSTEM, tools=[TOOL],
                                   tool_choice={"type": "tool", "name": "edit_video"}, messages=clean)
     for block in resp.content:

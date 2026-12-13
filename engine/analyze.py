@@ -165,12 +165,14 @@ def track_faces(path: str | Path, sample_fps: float = 5.0) -> tuple[list[dict], 
 
     mp, det = _face_detector()
     faces, lum, means = [], [], []
+    face_boxes, frames, prev_small = [], [], None
     last = None
     try:
         for t, frame in iter_frames(path, sample_fps, 960):
             h, w = frame.shape[:2]
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             best = None
+            boxes = []
             for x0, y0, s in _tiles(w, h, last):
                 crop = np.ascontiguousarray(rgb[y0:y0 + s, x0:x0 + s])
                 res = det.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=crop))
@@ -179,17 +181,25 @@ def track_faces(path: str | Path, sample_fps: float = 5.0) -> tuple[list[dict], 
                         continue
                     b = d.bounding_box
                     area = b.width * b.height
+                    box = ((x0 + b.origin_x + b.width / 2) / w, (y0 + b.origin_y + b.height / 2) / h,
+                           b.width / w, b.height / h)
+                    boxes.append([round(v, 4) for v in box])
                     if best is None or area > best[0]:
-                        best = (area, (x0 + b.origin_x + b.width / 2) / w, (y0 + b.origin_y + b.height / 2) / h,
-                                b.width / w, b.height / h)
+                        best = (area, *box)
                 if best:
                     break
+            face_boxes.append({"t": round(t, 3), "boxes": boxes})
             last = best[1:4] if best else None
             if best:
                 faces.append({"t": round(t, 3), "x": round(best[1], 4), "y": round(best[2], 4),
                               "w": round(best[3], 4), "h": round(best[4], 4)})
             gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
             lum.append(np.percentile(gray, [1, 50, 99]))
+            small = cv2.resize(gray, (160, max(2, int(160 * h / w))))
+            motion = float(np.mean(cv2.absdiff(small, prev_small))) if prev_small is not None and prev_small.shape == small.shape else 0.0
+            prev_small = small
+            frames.append({"t": round(t, 3), "lum": round(float(gray.mean()), 1),
+                           "sharp": round(float(cv2.Laplacian(small, cv2.CV_64F).var()), 1), "motion": round(motion, 2)})
             mid = (gray > 30) & (gray < 225)
             if mid.any():
                 means.append(frame[mid].mean(axis=0))
@@ -203,6 +213,8 @@ def track_faces(path: str | Path, sample_fps: float = 5.0) -> tuple[list[dict], 
         if means:
             b, g, r = np.median(np.array(means), axis=0)
             color.update({"mean_b": float(b), "mean_g": float(g), "mean_r": float(r)})
+    color["face_boxes"] = face_boxes
+    color["frames"] = frames
     return faces, color
 
 
@@ -214,9 +226,34 @@ def analyze(path: str | Path) -> dict:
     mark_fillers(words)
     sentences = group_sentences(words)
     faces, color = track_faces(path) if info["has_video"] else ([], {})
+    face_boxes = color.pop("face_boxes", [])
+    frames = color.pop("frames", [])
     return {
         "duration": info["duration"], "width": info.get("width"), "height": info.get("height"),
         "words": words, "sentences": sentences,
         "loudness": {"hop": LOUD_HOP, "db": loudness_envelope(audio)},
-        "faces": faces, "color": color,
+        "faces": faces, "face_boxes": face_boxes, "frames": frames, "color": color,
     }
+
+
+def clip_quality(analysis: dict, spans: list[dict]) -> None:
+    """Flag bad takes per clip: too dark, blurry and silent, or a blink-length pocket recording."""
+    db = np.asarray(analysis["loudness"]["db"], dtype=np.float32)
+    hop = analysis["loudness"]["hop"]
+    speech_level = float(np.percentile(db, 90)) if db.size else -20.0
+    frames = analysis.get("frames") or []
+    for sp in spans:
+        fs = [f for f in frames if sp["start"] <= f["t"] <= sp["end"]]
+        seg = db[int(sp["start"] / hop): int(sp["end"] / hop)]
+        speech = float(np.mean(seg > speech_level - 14)) if seg.size else 0.0
+        lumv = float(np.median([f["lum"] for f in fs])) if fs else 128.0
+        sharp = float(np.median([f["sharp"] for f in fs])) if fs else 100.0
+        sp.update({"speech": round(speech, 3), "lum": round(lumv, 1), "sharp": round(sharp, 1)})
+        why = None
+        if sp["end"] - sp["start"] < 0.7:
+            why = "too short"
+        elif lumv < 18:
+            why = "too dark"
+        elif sharp < 6 and speech < 0.1 and sp.get("kind") != "image":
+            why = "blurry and silent"
+        sp["bad"] = why

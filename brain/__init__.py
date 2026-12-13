@@ -41,7 +41,7 @@ def check_claude() -> dict:
 
 
 def chat(message: str, edl: dict, analysis: dict, history: list[dict] | None = None,
-         force_local: bool = False) -> dict:
+         force_local: bool = False, at: float | None = None) -> dict:
     edl = normalize(edl)
     plan = build_plan(edl, analysis)
     brain = "local" if force_local else which_brain()
@@ -50,14 +50,14 @@ def chat(message: str, edl: dict, analysis: dict, history: list[dict] | None = N
         from . import claude
 
         try:
-            out = claude.respond(message, edl, analysis, plan, history)
+            out = claude.respond(message, edl, analysis, plan, history, at)
             usage = out.get("usage")
         except Exception as ex:  # network/API trouble: fall back so the user is never stuck
-            out = local.respond(message, edl, analysis, plan)
+            out = local.respond(message, edl, analysis, plan, at)
             out["reply"] = f"(Claude failed: {_short_error(ex)}. Used the free editor instead.) " + out["reply"]
             brain = "local"
     else:
-        out = local.respond(message, edl, analysis, plan)
+        out = local.respond(message, edl, analysis, plan, at)
     new_edl, errors = apply_ops(edl, out["ops"], analysis, plan)
     new_plan = build_plan(new_edl, analysis)
     return {"reply": out["reply"], "ops": out["ops"], "errors": errors, "edl": new_edl,

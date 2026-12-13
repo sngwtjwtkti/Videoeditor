@@ -10,6 +10,7 @@ import tempfile
 from pathlib import Path
 
 import hmac
+import json
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
@@ -65,8 +66,10 @@ ACCESS_KEY = _access_key()
 @app.middleware("http")
 async def require_key(request: Request, call_next):
     path = request.url.path
-    if ACCESS_KEY and not (path == "/" or path.startswith("/static") or path == "/api/health"):
-        given = request.headers.get("x-cutroom-key") or request.cookies.get("cutroom_key") or ""
+    if ACCESS_KEY and not (path == "/" or path.startswith("/static") or path == "/api/health" or path.startswith("/s/")):
+        auth = request.headers.get("authorization") or ""
+        given = (request.headers.get("x-cutroom-key") or request.cookies.get("cutroom_key")
+                 or (auth[7:] if auth.lower().startswith("bearer ") else "") or "")
         if not hmac.compare_digest(given.encode(), ACCESS_KEY.encode()):
             return JSONResponse({"detail": "locked"}, status_code=401)
     return await call_next(request)
@@ -105,6 +108,10 @@ def _version_out(pid: str, v: dict) -> dict:
                                  "duration", "created_at", "edl")}
     for k in ("video_path", "poster_path", "srt_path", "vtt_path"):
         out[k.replace("_path", "_url")] = store.file_url(pid, v.get(k)) if v.get("status") == "done" else None
+    out["label"] = v.get("label")
+    out["share_url"] = f"/s/{v['share_token']}" if v.get("share_token") else None
+    out["exports"] = {k: dict(x, url=store.file_url(pid, x.get("path")) if x.get("path") else None)
+                      for k, x in (v.get("exports") or {}).items()}
     return out
 
 
@@ -178,6 +185,7 @@ def transcript(pid: str, version_id: str | None = None):
 class ChatIn(BaseModel):
     message: str
     brain: str | None = None  # "local" forces the free brain (no API cost)
+    at: float | None = None   # where the user's player is (output seconds): "cut this", "zoom here"
 
 
 @app.get("/api/brain/check")
@@ -211,7 +219,11 @@ def chat(pid: str, body: ChatIn):
         return restore_version(pid, target["id"], user_message=msg)
     history = [{"role": m["role"], "content": m["content"]} for m in store.messages(pid)]
     store.add_message(pid, "user", msg)
-    res = brain_chat(msg, current["edl"] if current else {}, _analysis(pid), history, force_local=body.brain == "local")
+    special = _special_command(pid, msg, current)
+    if special is not None:
+        return special
+    res = brain_chat(msg, current["edl"] if current else {}, _analysis(pid), history, force_local=body.brain == "local",
+                     at=body.at)
     version = None
     if res["changed"]:
         version = store.add_version(pid, res["edl"], res["summary"], "chat")
@@ -269,8 +281,8 @@ def restore_version(pid: str, vid: str, user_message: str | None = None):
 @app.post("/api/projects/{pid}/assets/{kind}")
 async def upload_asset(pid: str, kind: str, file: UploadFile = File(...)):
     _project_or_404(pid)
-    if kind not in ("logo", "music"):
-        raise HTTPException(400, "kind must be logo or music")
+    if kind not in ("logo", "music", "image"):
+        raise HTTPException(400, "kind must be logo, music or image")
     a = store.add_asset(pid, kind, await _save_upload(file), file.filename or kind)
     return {"id": a["id"], "kind": kind, "filename": a["filename"]}
 
@@ -281,6 +293,351 @@ def get_version(pid: str, vid: str):
         return _version_out(pid, store.get_version(pid, vid))
     except KeyError:
         raise HTTPException(404, "Version not found")
+
+
+# ------------------------------------------------------------------ V2: special chat commands
+def _current(pid: str) -> dict | None:
+    proj = store.get_project(pid)
+    vs = store.versions(pid)
+    return next((v for v in vs if v["id"] == proj.get("current_version_id")), vs[-1] if vs else None)
+
+
+def _new_versions(pid: str, edls: list[tuple[str, dict]], created_by: str) -> list[dict]:
+    out = []
+    for label, e in edls:
+        v = store.add_version(pid, normalize(e), label, created_by)
+        try:
+            v = store.update_version(pid, v["id"], label=label)
+        except Exception:
+            pass
+        worker.submit("render", pid, v["id"])
+        out.append(_version_out(pid, v))
+    return out
+
+
+def _special_command(pid: str, msg: str, current: dict | None):
+    import re as _re
+
+    from engine import exports as ex
+
+    m = msg.lower().strip()
+    base = normalize(current["edl"] if current else {})
+
+    def reply(text: str, versions: list | None = None):
+        store.add_message(pid, "user", msg)
+        vid = versions[-1]["id"] if versions else None
+        store.add_message(pid, "assistant", text, vid, "system")
+        return {"reply": text, "summary": "", "brain": "system", "usage": None, "errors": [],
+                "version": versions[-1] if versions else None, "versions": versions or []}
+
+    if _re.search(r"\b(3|three|few|some) (versions|variations|options|takes)\b", m):
+        vs = _new_versions(pid, ex.variations(base), "variation")
+        return reply("Making 3 versions side by side: " + ", ".join(v["label"] or "" for v in vs) + ".", vs)
+    mh = _re.search(r"\b(\d+|one|two|three|four|five)?\s*(shorts|clips|highlights)\b", m)
+    if mh and _re.search(r"\b(make|cut|turn|give|create|get)\b", m):
+        nmap = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5}
+        n = int(nmap.get(mh.group(1), mh.group(1) or 3)) if (mh.group(1) or "").strip() else 3
+        mt = _re.search(r"(\d+)\s*(?:seconds?|secs?|s)\b", m)
+        target = float(mt.group(1)) if mt else 30.0
+        a = _analysis(pid)
+        wins = ex.highlights(build_plan(base, a), a, min(n, 6), target)
+        if not wins:
+            return reply("I couldn't find enough speech to cut shorts from.")
+        edls = []
+        for i, (s0, s1) in enumerate(wins, 1):
+            e = json.loads(json.dumps(base))
+            e["cuts"]["trim_start"], e["cuts"]["trim_end"] = round(s0, 2), round(s1, 2)
+            e["cuts"]["target_duration"] = target
+            e["cuts"]["drop_sentences"] = []
+            edls.append((f"Short {i} ({int(s0 // 60)}:{int(s0 % 60):02d})", e))
+        vs = _new_versions(pid, edls, "variation")
+        return reply(f"Cutting {len(vs)} shorts from the best moments.", vs)
+    ms = _re.search(r"\bsave (?:this|the|my)? ?(?:style|look) as [\"']?(.+?)[\"']?$", msg, _re.I)
+    if ms:
+        store.kv_put("styles", ms.group(1).strip(), ex.style_of(base))
+        return reply(f"Saved this look as the style \"{ms.group(1).strip()}\". Say \"use style {ms.group(1).strip()}\" on any video.")
+    mu = _re.search(r"\b(?:use|apply) (?:the |my )?style [\"']?(.+?)[\"']?$", msg, _re.I)
+    if mu:
+        row = store.kv_get("styles", mu.group(1).strip())
+        if not row:
+            names = ", ".join(r["name"] for r in store.kv_all("styles")) or "none yet"
+            return reply(f"I don't have a style called \"{mu.group(1).strip()}\". Saved styles: {names}.")
+        vs = _new_versions(pid, [(f"Style: {row['name']}", ex.apply_style(base, row["data"]))], "style")
+        return reply(f"Applied your style \"{row['name']}\".", vs)
+    if _re.search(r"\b(use|apply) (my |the )?brand( kit)?\b", m):
+        row = store.kv_get("brand_kits", "default")
+        if not row:
+            return reply("You don't have a brand kit yet. Set one up under Brand kit.")
+        vs = _new_versions(pid, [("Brand kit", ex.apply_style(base, ex.brand_to_style(row["data"])))], "style")
+        return reply("Applied your brand kit.", vs)
+    return None
+
+
+# ------------------------------------------------------------------ V2: exports, metadata, sharing
+class ExportIn(BaseModel):
+    kind: str                     # platform | gif | audio | thumbnail | otio
+    platform: str | None = None
+    title: str | None = None
+
+
+@app.post("/api/projects/{pid}/versions/{vid}/export")
+def export_version(pid: str, vid: str, body: ExportIn):
+    _project_or_404(pid)
+    v = store.get_version(pid, vid)
+    if v.get("status") != "done":
+        raise HTTPException(409, "Render this version first")
+    if body.kind not in ("platform", "gif", "audio", "thumbnail", "otio"):
+        raise HTTPException(400, "Unknown export")
+    if body.kind == "platform" and body.platform not in PLATFORMS:
+        raise HTTPException(400, f"platform must be one of {list(PLATFORMS)}")
+    key = f"{body.kind}:{body.platform}" if body.kind == "platform" else body.kind
+    exs = dict(v.get("exports") or {})
+    exs[key] = {"status": "queued"}
+    store.update_version(pid, vid, exports=exs)
+    worker.submit("export", pid, vid, body.kind, body.platform, body.title or "")
+    return {"queued": key}
+
+
+@app.get("/api/projects/{pid}/versions/{vid}/metadata")
+def version_metadata(pid: str, vid: str):
+    from engine import exports as ex
+
+    _project_or_404(pid)
+    v = store.get_version(pid, vid)
+    a = _analysis(pid)
+    return ex.metadata(build_plan(normalize(v["edl"]), a), a, v["edl"]["format"]["platform"])
+
+
+@app.post("/api/projects/{pid}/versions/{vid}/share")
+def share_version(pid: str, vid: str):
+    import secrets as _secrets
+
+    _project_or_404(pid)
+    v = store.get_version(pid, vid)
+    if v.get("status") != "done":
+        raise HTTPException(409, "Render this version first")
+    token = v.get("share_token") or _secrets.token_urlsafe(10)
+    store.update_version(pid, vid, share_token=token)
+    return {"share_url": f"/s/{token}"}
+
+
+@app.get("/s/{token}")
+def share_page(token: str):
+    from fastapi.responses import HTMLResponse
+
+    hit = store.find_version_by_share(token)
+    if not hit:
+        raise HTTPException(404, "Link not found")
+    pid, v = hit
+    title = _project_or_404(pid)["title"]
+    import html as _html
+    t = _html.escape(title)
+    return HTMLResponse(f"""<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{t}</title><meta property="og:title" content="{t}"><meta property="og:type" content="video.other">
+<meta property="og:image" content="/s/{token}/poster.jpg"><meta property="og:video" content="/s/{token}/video.mp4">
+<style>body{{margin:0;background:#0b0b0c;color:#eee;font-family:system-ui;display:flex;flex-direction:column;align-items:center;min-height:100vh;justify-content:center}}
+video{{max-height:82vh;max-width:96vw;border-radius:14px;background:#000}}a{{color:#ffe600;margin-top:14px}}small{{color:#888;margin-top:8px}}</style></head>
+<body><video src="/s/{token}/video.mp4" poster="/s/{token}/poster.jpg" controls playsinline></video>
+<a href="/s/{token}/video.mp4" download>Download</a><small>Made with Cutroom</small></body></html>""")
+
+
+@app.get("/s/{token}/{name}")
+def share_file(token: str, name: str):
+    hit = store.find_version_by_share(token)
+    if not hit or name not in ("video.mp4", "poster.jpg"):
+        raise HTTPException(404, "Not found")
+    pid, v = hit
+    rel = v.get("video_path") if name == "video.mp4" else v.get("poster_path")
+    p = (store.project_dir(pid) / (rel or "")).resolve()
+    if not rel or not p.is_file():
+        jobs.refresh_files()
+    if not rel or not p.is_file():
+        raise HTTPException(404, "Not found")
+    return FileResponse(p)
+
+
+# ------------------------------------------------------------------ V2: import from a link, webhooks
+class UrlIn(BaseModel):
+    url: str
+    title: str | None = None
+
+
+MAX_IMPORT = 2 * 1024 ** 3
+
+
+def _download(url: str) -> Path:
+    import httpx
+
+    if not url.startswith(("https://", "http://")):
+        raise HTTPException(400, "Use an http(s) link to a video or image file")
+    name = Path(url.split("?")[0]).name or "clip.mp4"
+    tmp = Path(tempfile.mkdtemp()) / name
+    size = 0
+    with httpx.stream("GET", url, follow_redirects=True, timeout=60.0) as r:
+        if r.status_code != 200:
+            raise HTTPException(400, f"Couldn't download that link (HTTP {r.status_code})")
+        ctype = r.headers.get("content-type", "")
+        if not (ctype.startswith(("video/", "image/", "application/octet-stream", "binary/"))):
+            raise HTTPException(400, "That link isn't a video or image file (for YouTube/TikTok pages, download the file first)")
+        if "." not in name:
+            ext = {"video/mp4": ".mp4", "video/quicktime": ".mov", "image/jpeg": ".jpg", "image/png": ".png"}.get(
+                ctype.split(";")[0], ".mp4")
+            tmp = tmp.with_name(name + ext)
+        with tmp.open("wb") as f:
+            for chunk in r.iter_bytes(1024 * 1024):
+                size += len(chunk)
+                if size > MAX_IMPORT:
+                    raise HTTPException(413, "File is larger than 2 GB")
+                f.write(chunk)
+    return tmp
+
+
+@app.post("/api/projects/from_url")
+def create_from_url(body: UrlIn):
+    tmp = _download(body.url)
+    proj = store.create_project(body.title or tmp.stem)
+    store.add_asset(proj["id"], "clip", tmp, tmp.name)
+    store.update_project(proj["id"], status="processing")
+    worker.submit("prepare", proj["id"])
+    return store.get_project(proj["id"])
+
+
+class WebhookIn(BaseModel):
+    url: str | None
+
+
+@app.put("/api/projects/{pid}/webhook")
+def set_webhook(pid: str, body: WebhookIn):
+    _project_or_404(pid)
+    if body.url and not body.url.startswith(("https://", "http://")):
+        raise HTTPException(400, "Webhook must be an http(s) URL")
+    return store.update_project(pid, webhook_url=body.url)
+
+
+# ------------------------------------------------------------------ V2: brand kit + styles
+@app.get("/api/brand")
+def get_brand():
+    row = store.kv_get("brand_kits", "default")
+    return row["data"] if row else {}
+
+
+@app.put("/api/brand")
+def put_brand(body: dict):
+    allowed = {"caption_style", "highlight_color", "text_color", "music_track", "look", "cta_text", "use_logo",
+               "logo_position", "progress_color", "apply_to_new"}
+    data = {k: v for k, v in body.items() if k in allowed}
+    return store.kv_put("brand_kits", "default", data)["data"]
+
+
+@app.get("/api/styles")
+def list_styles():
+    return [{"name": r["name"]} for r in store.kv_all("styles")]
+
+
+# ------------------------------------------------------------------ V2: MCP (any AI agent can edit video)
+MCP_TOOLS = [
+    {"name": "list_projects", "description": "List the user's Cutroom video projects.",
+     "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "create_project_from_url",
+     "description": "Start a new video project from a direct link to a video/image file. Cutroom auto-edits it "
+                    "(cuts pauses and filler words, captions, zooms, music, vertical framing).",
+     "inputSchema": {"type": "object", "properties": {"url": {"type": "string"}, "title": {"type": "string"}},
+                     "required": ["url"]}},
+    {"name": "get_project", "description": "Status, versions and video links of a project.",
+     "inputSchema": {"type": "object", "properties": {"project_id": {"type": "string"}}, "required": ["project_id"]}},
+    {"name": "edit_video",
+     "description": "Edit a video in plain language, e.g. 'make it 30 seconds, karaoke captions, chill music'. "
+                    "Creates a new version that renders in the background.",
+     "inputSchema": {"type": "object", "properties": {"project_id": {"type": "string"},
+                                                      "instruction": {"type": "string"}},
+                     "required": ["project_id", "instruction"]}},
+    {"name": "export_video",
+     "description": "Make an extra output of the latest version: kind = platform (with platform tiktok|reels|shorts|"
+                    "youtube|square|portrait), gif, audio, thumbnail or otio.",
+     "inputSchema": {"type": "object", "properties": {"project_id": {"type": "string"}, "kind": {"type": "string"},
+                                                      "platform": {"type": "string"}},
+                     "required": ["project_id", "kind"]}},
+    {"name": "get_transcript", "description": "What is said in the video, and what the current edit keeps or cuts.",
+     "inputSchema": {"type": "object", "properties": {"project_id": {"type": "string"}}, "required": ["project_id"]}},
+]
+
+
+def _abs(request: Request, url: str | None) -> str | None:
+    if not url:
+        return None
+    return url if url.startswith("http") else str(request.base_url).rstrip("/") + url
+
+
+def _mcp_call(request: Request, name: str, args: dict) -> dict:
+    if name == "list_projects":
+        return {"projects": [{k: p.get(k) for k in ("id", "title", "status", "duration")} for p in store.list_projects()]}
+    if name == "create_project_from_url":
+        p = create_from_url(UrlIn(url=args["url"], title=args.get("title")))
+        return {"project_id": p["id"], "status": p["status"], "note": "Processing; call get_project in ~1 minute."}
+    if name == "get_project":
+        d = get_project(args["project_id"])
+        return {"project": {k: d["project"].get(k) for k in ("id", "title", "status", "progress", "error", "duration")},
+                "versions": [{"id": v["id"], "number": v["number"], "status": v["status"], "summary": v["summary"],
+                              "duration": v["duration"], "video_url": _abs(request, v["video_url"]),
+                              "share_url": _abs(request, v.get("share_url")),
+                              "exports": {k: _abs(request, x.get("url")) for k, x in (v.get("exports") or {}).items()}}
+                             for v in d["versions"]]}
+    if name == "edit_video":
+        r = chat(args["project_id"], ChatIn(message=args["instruction"]))
+        return {"reply": r["reply"], "summary": r.get("summary"),
+                "version": {"id": r["version"]["id"], "number": r["version"]["number"]} if r.get("version") else None}
+    if name == "export_video":
+        v = _current(args["project_id"])
+        if not v:
+            raise HTTPException(409, "No version yet")
+        return export_version(args["project_id"], v["id"], ExportIn(kind=args["kind"], platform=args.get("platform")))
+    if name == "get_transcript":
+        t = transcript(args["project_id"])
+        return {"duration": t["plan"]["duration"], "sentences": [
+            {"text": " ".join(w["text"] for w in s["words"]), "kept": not s["dropped"]} for s in t["sentences"]]}
+    raise HTTPException(404, f"Unknown tool {name}")
+
+
+@app.post("/mcp")
+async def mcp_endpoint(request: Request):
+    """Model Context Protocol over Streamable HTTP (JSON responses). Auth: Authorization: Bearer <access key>."""
+    from starlette.concurrency import run_in_threadpool
+
+    msg = await request.json()
+    batch = msg if isinstance(msg, list) else [msg]
+    out = []
+    for m in batch:
+        mid, method, params = m.get("id"), m.get("method"), m.get("params") or {}
+        if mid is None:  # notifications need no answer
+            continue
+        try:
+            if method == "initialize":
+                res = {"protocolVersion": params.get("protocolVersion", "2025-06-18"),
+                       "capabilities": {"tools": {"listChanged": False}},
+                       "serverInfo": {"name": "cutroom", "version": app.version},
+                       "instructions": "Cutroom edits videos from plain-language instructions. Create a project from a "
+                                       "video URL, wait for status=ready, then call edit_video and get_project for links."}
+            elif method == "ping":
+                res = {}
+            elif method == "tools/list":
+                res = {"tools": MCP_TOOLS}
+            elif method == "tools/call":
+                data = await run_in_threadpool(_mcp_call, request, params.get("name"), params.get("arguments") or {})
+                res = {"content": [{"type": "text", "text": json.dumps(data, indent=1)}], "structuredContent": data,
+                       "isError": False}
+            else:
+                out.append({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"Unknown method {method}"}})
+                continue
+            out.append({"jsonrpc": "2.0", "id": mid, "result": res})
+        except HTTPException as he:
+            out.append({"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": str(he.detail)}],
+                                                                "isError": True}})
+        except Exception as e:
+            out.append({"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": f"Error: {e}"}],
+                                                                "isError": True}})
+    if not out:
+        return JSONResponse(None, status_code=202)
+    return JSONResponse(out if isinstance(msg, list) else out[0])
 
 
 # ------------------------------------------------------------------ files + UI

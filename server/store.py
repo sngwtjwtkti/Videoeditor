@@ -187,6 +187,36 @@ class LocalStore:
     def messages(self, pid: str) -> list[dict]:
         return self._read(pid)["messages"]
 
+    # ---- settings-like tables: brand kit, saved styles (one row per name)
+    def _kv_path(self, table: str) -> Path:
+        return self.root / f"{table}.json"
+
+    def kv_all(self, table: str) -> list[dict]:
+        p = self._kv_path(table)
+        with self._lock:
+            return json.loads(p.read_text()) if p.exists() else []
+
+    def kv_put(self, table: str, name: str, data: dict) -> dict:
+        with self._lock:
+            rows = [r for r in self.kv_all(table) if r["name"] != name]
+            row = {"name": name, "data": data, "updated_at": _now()}
+            rows.append(row)
+            self._kv_path(table).write_text(json.dumps(rows, indent=1))
+            return row
+
+    def kv_get(self, table: str, name: str) -> dict | None:
+        return next((r for r in self.kv_all(table) if r["name"].lower() == name.lower()), None)
+
+    def find_version_by_share(self, token: str) -> tuple[str, dict] | None:
+        for d in (self.root / "projects").iterdir():
+            try:
+                for v in self._read(d.name)["versions"]:
+                    if v.get("share_token") == token:
+                        return d.name, v
+            except (KeyError, json.JSONDecodeError):
+                continue
+        return None
+
 
 class SupabaseStore(LocalStore):
     """Rows in Supabase Postgres (via its REST API); files stay on disk next to the
@@ -290,6 +320,24 @@ class SupabaseStore(LocalStore):
 
     def messages(self, pid: str) -> list[dict]:
         return self._get("messages", project_id=f"eq.{pid}", order="created_at")
+
+    # ---- brand kit / styles / share links
+    def kv_all(self, table: str) -> list[dict]:
+        return self._get(table, order="name")
+
+    def kv_put(self, table: str, name: str, data: dict) -> dict:
+        existing = self._get(table, name=f"eq.{name}")
+        if existing:
+            return self._update(table, {"name": name}, {"data": data})
+        return self._insert(table, {"name": name, "data": data})
+
+    def kv_get(self, table: str, name: str) -> dict | None:
+        rows = self._get(table, name=f"ilike.{name}")
+        return rows[0] if rows else None
+
+    def find_version_by_share(self, token: str) -> tuple[str, dict] | None:
+        rows = self._get("versions", share_token=f"eq.{token}")
+        return (rows[0]["project_id"], rows[0]) if rows else None
 
 
 def make_store():

@@ -19,7 +19,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install test dependencies
-        run: pip install numpy pytest httpx
+        run: pip install numpy pytest httpx opencv-python-headless fastapi pydantic python-multipart pillow
       - name: Run tests (no network, no paid calls)
         run: python -m pytest -q
 

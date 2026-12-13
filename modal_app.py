@@ -31,6 +31,9 @@ def _download_models():
     urllib.request.urlretrieve(
         "https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/"
         "blaze_face_short_range.tflite", f"{MODELS}/blaze_face_short_range.tflite")
+    urllib.request.urlretrieve(
+        "https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/latest/"
+        "selfie_segmenter.tflite", f"{MODELS}/selfie_segmenter.tflite")
 
 
 image = (
@@ -51,7 +54,7 @@ volume = modal.Volume.from_name("cutroom-data", create_if_missing=True)
 secrets = [modal.Secret.from_name("Videoeditor")]  # Modal Secret holding SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY (+ optional ANTHROPIC_API_KEY)
 
 # Guard rails so a bug or a stranger can never burn through the credits.
-JOB = dict(volumes={DATA: volume}, secrets=secrets, cpu=2.0, memory=4096, timeout=30 * 60, max_containers=3,
+JOB = dict(volumes={DATA: volume}, secrets=secrets, cpu=2.0, memory=4096, timeout=30 * 60, max_containers=4,
            retries=modal.Retries(max_retries=1, initial_delay=5.0))
 
 
@@ -83,6 +86,15 @@ def render_job(pid: str, vid: str):
     jobs.run_render(make_store(), pid, vid)
 
 
+@app.function(**JOB)
+def export_job(pid: str, vid: str, kind: str, platform: str | None = None, title: str = ""):
+    _wire_volume()
+    from server import jobs
+    from server.store import make_store
+
+    jobs.run_export(make_store(), pid, vid, kind, platform, title)
+
+
 @app.function(volumes={DATA: volume}, secrets=secrets, cpu=1.0, memory=2048, timeout=10 * 60,
               max_containers=2, scaledown_window=5 * 60)
 @modal.concurrent(max_inputs=40)
@@ -92,7 +104,8 @@ def web():
     from server import jobs
 
     jobs.SPAWNERS = {"prepare": lambda pid: prepare_job.spawn(pid),
-                     "render": lambda pid, vid: render_job.spawn(pid, vid)}
+                     "render": lambda pid, vid: render_job.spawn(pid, vid),
+                     "export": lambda pid, vid, kind, platform=None, title="": export_job.spawn(pid, vid, kind, platform, title)}
     from server.app import app as fastapi_app
 
     return fastapi_app

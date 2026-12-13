@@ -9,7 +9,7 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-from .config import CAPTION_STYLES, PLATFORMS, TRANSITIONS
+from .config import CAPTION_STYLES, LOOKS, PACES, PLATFORMS, RESOLUTIONS, TRANSITIONS
 
 EDL_VERSION = 1
 
@@ -30,7 +30,27 @@ DEFAULT_EDL: dict[str, Any] = {
         "kept_ranges": [],            # [[start, end], ...] source seconds, never cut
         "drop_sentences": [],         # sentence ids to remove (from analysis)
         "keep_words": [],             # word ids never removed as filler
+        "hook_first": False,          # move the strongest line to the start
+        "pace": None,                 # calm | normal | fast | hyper (sets pauses + zoom energy)
+        "drop_bad_clips": True,       # skip blurry / black / silent pocket clips
+        "jcut": 0.0,                  # seconds; >0 audio leads the picture (J-cut), <0 lags (L-cut)
     },
+    "speed_ramps": [],                # [{"at": src_s, "duration": s, "speed": 2.0}]
+    "freezes": [],                    # [{"at": src_s, "duration": 1.0}]
+    "reverses": [],                   # [{"at": src_s, "duration": 1.5}] plays forward then backward
+    "look": {"preset": "none", "intensity": 1.0},
+    "effects": {"grain": 0.0, "vignette": 0.0, "vhs": False, "film": False},
+    "background": {"mode": "none", "color": "#14171C", "blur": 31},  # none | blur | color
+    "privacy": {"blur_faces": False},
+    "chroma": {"enabled": False, "color": "#00FF00", "similarity": 0.35, "replace": "blur"},
+    "stabilize": False,
+    "rotate": 0.0,                    # degrees, + = clockwise
+    "progress_bar": {"enabled": False, "color": "#FFE600", "position": "top"},
+    "emojis": {"enabled": False, "words": None},   # None = pick automatically
+    "overlays": [],                   # [{"asset": id, "at": src_s, "duration": 3, "position": "upper", "size": 0.5}]
+    "title": {"enabled": False, "text": "", "duration": 2.5},
+    "lower_third": {"enabled": False, "name": "", "subtitle": "", "at": 0.8, "duration": 4.0},
+    "cta": {"enabled": False, "text": "Follow for more", "duration": 2.6},
     "speed": 1.0,
     "reframe": {"enabled": True, "mode": "face"},   # face | center
     "zooms": {
@@ -41,12 +61,15 @@ DEFAULT_EDL: dict[str, Any] = {
         "emphasis_scale": 1.22,
         "emphasis_words": None,       # list of word ids; None = pick automatically
         "manual": [],                 # [{"at": src_s, "duration": s, "scale": 1.3}]
+        "interrupts": 0.0,            # add a small push if nothing changed for N seconds (0 = off)
+        "beat_sync": True,            # snap pushes to the music's beat
     },
     "captions": {
         "enabled": True,
         "style": "pop",
         "position": "lower",          # lower | middle | upper
         "burn_in": True,
+        "avoid_faces": True,          # move captions if they would cover the face
         "overrides": {},              # any CAPTION_STYLES key, e.g. {"highlight_color": "#FF3366"}
     },
     "music": {
@@ -56,12 +79,16 @@ DEFAULT_EDL: dict[str, Any] = {
         "duck": True,
         "fade_in": 0.8,
         "fade_out": 1.5,
+        "fit_to_bars": True,          # loop/cut the music on bar lines so the edit is invisible
     },
-    "audio": {"normalize": True, "target_lufs": None, "voice_volume": 1.0},  # None = platform default
+    "audio": {"normalize": True, "target_lufs": None, "voice_volume": 1.0,  # None = platform default
+              "enhance": False,       # noise + echo clean-up, presence boost
+              "bleep": False, "bleep_words": None,  # None = built-in swear list
+              "sfx": False},          # auto sound effects on zooms, transitions, emojis, titles
     "color": {"auto": True, "brightness": 0.0, "contrast": 1.0, "saturation": 1.0, "warmth": 0.0},
     "transitions": {"between_cuts": "cut", "duration": 0.18, "fade_in": True, "fade_out": True},
     "logo": {"enabled": False, "asset": None, "position": "top-right", "size": 0.18, "opacity": 0.9},
-    "export": {"quality": "high"},  # draft | high
+    "export": {"quality": "high", "resolution": None},  # draft | high; 720p | 1080p | 1440p | 4k
 }
 
 
@@ -189,6 +216,77 @@ def normalize(edl: dict | None) -> dict:
 
     if e["export"].get("quality") not in ("draft", "high"):
         e["export"]["quality"] = "high"
+    if e["export"].get("resolution") not in RESOLUTIONS:
+        e["export"]["resolution"] = None
+
+    c["hook_first"] = bool(c.get("hook_first"))
+    c["pace"] = c.get("pace") if c.get("pace") in PACES else None
+    c["drop_bad_clips"] = bool(c.get("drop_bad_clips", True))
+    c["jcut"] = _clamp(c.get("jcut"), -0.5, 0.5, 0.0)
+
+    def _events(items, need_speed=False):
+        out = []
+        for it in items or []:
+            try:
+                ev = {"at": float(it["at"]), "duration": _clamp(it.get("duration", 1.0), 0.1, 30, 1.0)}
+                if need_speed:
+                    ev["speed"] = _clamp(it.get("speed", 2.0), 0.25, 8.0, 2.0)
+                out.append(ev)
+            except (KeyError, TypeError, ValueError):
+                pass
+        return sorted(out, key=lambda x: x["at"])
+    e["speed_ramps"] = _events(e.get("speed_ramps"), need_speed=True)
+    e["freezes"] = _events(e.get("freezes"))
+    e["reverses"] = [dict(r, duration=min(r["duration"], 6.0)) for r in _events(e.get("reverses"))]
+
+    lk = e["look"]
+    lk["preset"] = lk.get("preset") if lk.get("preset") in LOOKS else "none"
+    lk["intensity"] = _clamp(lk.get("intensity"), 0.0, 1.5, 1.0)
+    fx = e["effects"]
+    fx["grain"] = _clamp(fx.get("grain"), 0.0, 1.0, 0.0)
+    fx["vignette"] = _clamp(fx.get("vignette"), 0.0, 1.0, 0.0)
+    fx["vhs"] = bool(fx.get("vhs"))
+    fx["film"] = bool(fx.get("film"))
+    bg = e["background"]
+    bg["mode"] = bg.get("mode") if bg.get("mode") in ("none", "blur", "color") else "none"
+    bg["blur"] = int(_clamp(bg.get("blur"), 5, 99, 31)) // 2 * 2 + 1
+    e["privacy"]["blur_faces"] = bool(e["privacy"].get("blur_faces"))
+    ch = e["chroma"]
+    ch["enabled"] = bool(ch.get("enabled"))
+    ch["similarity"] = _clamp(ch.get("similarity"), 0.05, 0.9, 0.35)
+    ch["replace"] = ch.get("replace") if ch.get("replace") in ("blur", "color") else "blur"
+    e["stabilize"] = bool(e.get("stabilize"))
+    e["rotate"] = _clamp(e.get("rotate"), -20, 20, 0.0)
+    pb = e["progress_bar"]
+    pb["enabled"] = bool(pb.get("enabled"))
+    pb["position"] = pb.get("position") if pb.get("position") in ("top", "bottom") else "top"
+    em = e["emojis"]
+    em["enabled"] = bool(em.get("enabled"))
+    if em.get("words") is not None and not isinstance(em["words"], dict):
+        em["words"] = None
+    ovs = []
+    for o in e.get("overlays") or []:
+        try:
+            ovs.append({"asset": str(o["asset"]), "at": float(o["at"]),
+                        "duration": _clamp(o.get("duration", 3.0), 0.3, 60, 3.0),
+                        "position": o.get("position") if o.get("position") in ("upper", "center", "lower") else "upper",
+                        "size": _clamp(o.get("size", 0.5), 0.1, 1.0, 0.5)})
+        except (KeyError, TypeError, ValueError):
+            pass
+    e["overlays"] = ovs
+    for k in ("title", "lower_third", "cta"):
+        e[k]["enabled"] = bool(e[k].get("enabled"))
+        e[k]["duration"] = _clamp(e[k].get("duration"), 0.5, 15, DEFAULT_EDL[k]["duration"])
+    e["lower_third"]["at"] = _clamp(e["lower_third"].get("at"), 0, 1e6, 0.8)
+    z["interrupts"] = _clamp(z.get("interrupts"), 0.0, 20.0, 0.0)
+    z["beat_sync"] = bool(z.get("beat_sync", True))
+    cap["avoid_faces"] = bool(cap.get("avoid_faces", True))
+    m["fit_to_bars"] = bool(m.get("fit_to_bars", True))
+    a["enhance"] = bool(a.get("enhance"))
+    a["bleep"] = bool(a.get("bleep"))
+    a["sfx"] = bool(a.get("sfx"))
+    if a.get("bleep_words") is not None and not isinstance(a["bleep_words"], list):
+        a["bleep_words"] = None
     return e
 
 

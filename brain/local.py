@@ -35,7 +35,7 @@ def _find_phrase(analysis: dict, phrase: str) -> tuple[int, int] | None:
     return None
 
 
-def respond(message: str, edl: dict, analysis: dict, plan) -> dict:
+def respond(message: str, edl: dict, analysis: dict, plan, at: float | None = None) -> dict:
     m = message.lower().strip()
     ops: list[dict] = []
     notes: list[str] = []
@@ -113,9 +113,9 @@ def respond(message: str, edl: dict, analysis: dict, plan) -> dict:
     ms = re.search(rf"\b{NUM}\s*x\b|\bspeed\s*(?:to|of|at)?\s*{NUM}", m)
     if ms:
         setp("speed", float(ms.group(1) or ms.group(2)), "speed set")
-    elif re.search(r"\b(faster|speed (it )?up|quicker)\b", m) and not re.search(r"cut|pace|pacing", m):
+    elif re.search(r"\b(faster|speed (it )?up|quicker)\b", m) and not re.search(r"cut|pace|pacing|part (where|when)|\bhere\b|\bthis\b", m):
         setp("speed", round(edl["speed"] * 1.1, 2), "faster")
-    elif re.search(r"\b(slower|slow (it )?down)\b", m):
+    elif re.search(r"\b(slower|slow (it )?down)\b", m) and not re.search(r"part (where|when)|\bhere\b|\bthis\b", m):
         setp("speed", round(edl["speed"] / 1.1, 2), "slower")
 
     if re.search(r"\b(snappier|tighter|punchier pacing|cut more|more aggressive|faster pace|faster pacing|fast paced)\b", m):
@@ -190,7 +190,13 @@ def respond(message: str, edl: dict, analysis: dict, plan) -> dict:
         setp("color.auto", False, "auto colour off")
 
     # ---------- transitions
-    if re.search(r"\bcross ?fades?\b|\bsmooth transitions?\b|\bsofter cuts\b", m):
+    tr_kind = next((k for k, pat in (("zoom", r"\bzoom transitions?\b"), ("whip", r"\bwhip( pans?)?\b"),
+                                       ("slide", r"\bslide transitions?\b|\bslides?\b(?=.*transition)"),
+                                       ("spin", r"\bspin( transitions?)?\b"), ("glitch", r"\bglitch( transitions?)?\b"))
+                    if re.search(pat, m)), None)
+    if tr_kind:
+        setp("transitions.between_cuts", tr_kind, f"{tr_kind} transitions")
+    elif re.search(r"\bcross ?fades?\b|\bsmooth transitions?\b|\bsofter cuts\b", m):
         setp("transitions.between_cuts", "crossfade", "crossfades")
     elif re.search(r"\bdip to white\b|\bwhite flash\b|\bflash\b", m):
         setp("transitions.between_cuts", "dip_white", "white flashes")
@@ -256,6 +262,158 @@ def respond(message: str, edl: dict, analysis: dict, plan) -> dict:
         if kept and (idx < len(kept)):
             ops.append({"op": "drop_sentences", "ids": [kept[idx]]})
             notes.append(f"{msent.group(2)} sentence cut")
+
+    # ================= V2 =================
+    def at_src() -> float | None:
+        if at is None:
+            return None
+        for sg in plan.segments:
+            if sg.out_start - 1e-6 <= at <= sg.out_end + 1e-6:
+                return sg.src_at(at)
+        return None
+    here = bool(re.search(r"\b(here|this|that|now|right there)\b", m)) and at is not None
+
+    def phrase_src(text_after: str):
+        hit = _find_phrase(analysis, text_after)
+        if hit:
+            w0, w1 = analysis["words"][hit[0]], analysis["words"][hit[1]]
+            return w0["start"], w1["end"]
+        return None
+    # looks + effects
+    for look, pat in (("cinematic", r"\bcinematic\b(?! music)"), ("teal_orange", r"\bteal (and )?orange\b"),
+                      ("vintage", r"\bvintage|retro\b"), ("bw", r"\bblack (and|&) white\b|\bb&w\b|\bmonochrome\b"),
+                      ("vibrant", r"\bvibrant\b|\bpop(ping)? colou?rs?\b"), ("moody", r"\bmoody|dark look\b"),
+                      ("pastel", r"\bpastel\b"), ("warm", r"\bwarm (look|grade|colou?rs?)\b"),
+                      ("cool", r"\bcool (look|grade|colou?rs?)\b")):
+        if re.search(pat, m) and not re.search(r"\bmusic\b", m):
+            setp("look.preset", look, f"{look.replace('_', ' ')} look")
+            break
+    if re.search(r"\b(no|remove|clear) (look|grade|filter)s?\b|\bnatural colou?rs?\b", m):
+        setp("look.preset", "none", "natural colour")
+    if re.search(r"\bvhs\b", m):
+        setp("effects.vhs", not re.search(r"\bno vhs\b", m), "VHS effect")
+    if re.search(r"\bfilm (look|grain|effect)\b|\bfilmic\b", m):
+        setp("effects.film", True, "film look")
+    elif re.search(r"\bgrain\b", m):
+        setp("effects.grain", 0.0 if re.search(r"\bno grain\b", m) else 0.35, "grain")
+    if re.search(r"\bvignette\b", m):
+        setp("effects.vignette", 0.0 if re.search(r"\bno vignette\b", m) else 0.5, "vignette")
+    # background
+    if re.search(r"\b(blur|soften) (the |my )?background\b|\bbackground blur\b|\bportrait mode\b", m):
+        setp("background.mode", "blur", "background blurred")
+    elif re.search(r"\b(remove|replace|change) (the |my )?background\b|\bbackground (to|color|colour)\b", m):
+        setp("background.mode", "color")
+        for name, hexv in COLORS.items():
+            if re.search(rf"\b{name}\b", m):
+                setp("background.color", hexv)
+                break
+        notes.append("background replaced")
+    elif re.search(r"\b(keep|restore|normal|original) background\b", m):
+        setp("background.mode", "none", "original background")
+    if re.search(r"\bgreen ?screen\b|\bchroma\b", m):
+        setp("chroma.enabled", not re.search(r"\bno green ?screen\b", m), "green screen removed")
+    # privacy, camera
+    if re.search(r"\bblur (the |all )?faces?\b|\bhide (the |their )?faces?\b|\banonymi[sz]e\b", m):
+        setp("privacy.blur_faces", True, "faces blurred")
+    elif re.search(r"\b(unblur|show) (the )?faces?\b", m):
+        setp("privacy.blur_faces", False, "faces visible")
+    if re.search(r"\bstabili[sz]e|\bshaky|\bsteady\b", m):
+        setp("stabilize", not re.search(r"\b(don'?t|no) stabili", m), "stabilized")
+    mr2 = re.search(r"\b(?:rotate|tilt|level)\b.*?(-?\d+(?:\.\d+)?)\s*(?:degrees|degree|deg|°)?\s*(left|right|counter|anti)?", m)
+    if mr2:
+        deg = float(mr2.group(1)) * (-1 if (mr2.group(2) or "") in ("left", "counter", "anti") else 1)
+        setp("rotate", deg, f"rotated {deg:g}°")
+    elif re.search(r"\b(straighten|level) (it|the horizon|the video)\b|\bcrooked\b", m):
+        setp("rotate", 0.0, "level")
+    # graphics
+    if re.search(r"\bprogress bar\b", m):
+        setp("progress_bar.enabled", not re.search(r"\b(no|remove) progress\b", m), "progress bar")
+    if re.search(r"\bemojis?\b", m):
+        setp("emojis.enabled", not re.search(r"\b(no|remove|without) emojis?\b", m), "emojis")
+    mt2 = re.search(r"\b(?:add |put )?(?:a )?title(?: card)?(?: that says| saying|:)?\s*[\"“']([^\"”']+)[\"”']", message, re.I)
+    if mt2:
+        setp("title.text", mt2.group(1).strip())
+        setp("title.enabled", True, "title card")
+    elif re.search(r"\b(no|remove) title\b", m):
+        setp("title.enabled", False, "title removed")
+    ml3 = re.search(r"\b(?:name tag|lower third|name)\s*(?:for|:|with)?\s*[\"“']([^\"”']+)[\"”'](?:\s*,?\s*[\"“']([^\"”']+)[\"”'])?", message, re.I)
+    if ml3 and re.search(r"name tag|lower third|add (my )?name", m):
+        setp("lower_third.name", ml3.group(1).strip())
+        if ml3.group(2):
+            setp("lower_third.subtitle", ml3.group(2).strip())
+        setp("lower_third.enabled", True, "name tag")
+    elif re.search(r"\b(no|remove) (name tag|lower third)\b", m):
+        setp("lower_third.enabled", False, "name tag removed")
+    mc = re.search(r"\b(?:cta|call to action|end card|ending)(?: that says| saying|:)?\s*[\"“']([^\"”']+)[\"”']", message, re.I)
+    if mc:
+        setp("cta.text", mc.group(1).strip())
+        setp("cta.enabled", True, "end card")
+    elif re.search(r"\b(add|put) (a |an )?(cta|call to action|end card|follow button)\b", m):
+        setp("cta.enabled", True, "end card")
+    elif re.search(r"\b(no|remove) (cta|call to action|end card)\b", m):
+        setp("cta.enabled", False, "end card removed")
+    # story + pacing
+    if re.search(r"\b(hook first|start with (the )?(best|strongest)|best (part|line) first|stronger (hook|opening|start))\b", m):
+        setp("cuts.hook_first", True, "strongest line first")
+    for pace, pat in (("calm", r"\b(calm|calmer|relaxed|slow(er)? pac)"), ("fast", r"\b(fast[- ]paced|faster pace|more energy|energetic)\b"),
+                      ("hyper", r"\b(hyper|crazy fast|tiktok pace|maximum energy)\b"), ("normal", r"\bnormal pace\b")):
+        if re.search(pat, m):
+            setp("cuts.pace", pace, f"{pace} pace")
+            break
+    if re.search(r"\bpattern interrupts?\b|\bkeep it moving\b|\bmore movement\b", m):
+        setp("zooms.interrupts", 3.0, "pattern interrupts")
+    if re.search(r"\bj[- ]?cuts?\b|\baudio (leads|first)\b", m):
+        setp("cuts.jcut", 0.2, "J-cuts")
+    elif re.search(r"\bl[- ]?cuts?\b", m):
+        setp("cuts.jcut", -0.2, "L-cuts")
+    if re.search(r"\b(keep|include) (the )?(bad|blurry|dark) (clips|takes)\b", m):
+        setp("cuts.drop_bad_clips", False, "kept every clip")
+    # time effects at a phrase or "here"
+    mph = re.search(r"(?:part|bit) (?:where|when) i say [\"“']?(.+?)[\"”']?(?:$|[.!?])", message, re.I)
+    span = phrase_src(mph.group(1)) if mph else None
+    if span is None and here and at_src() is not None:
+        span = (at_src(), at_src() + 1.5)
+    if span and re.search(r"\b(speed( it)? up|faster|fast forward|ramp)\b", m):
+        ops.append({"op": "set", "path": "speed_ramps",
+                    "value": edl.get("speed_ramps", []) + [{"at": span[0], "duration": span[1] - span[0], "speed": 2.0}]})
+        notes.append("sped up that part")
+    elif span and re.search(r"\b(slow( it)? down|slow[- ]?mo|slower)\b", m):
+        ops.append({"op": "set", "path": "speed_ramps",
+                    "value": edl.get("speed_ramps", []) + [{"at": span[0], "duration": span[1] - span[0], "speed": 0.5}]})
+        notes.append("slowed that part")
+    if re.search(r"\bfreeze\b", m) and (span or here):
+        t0 = span[0] if span else at_src()
+        ops.append({"op": "set", "path": "freezes", "value": edl.get("freezes", []) + [{"at": t0, "duration": 0.8}]})
+        notes.append("freeze frame")
+    if re.search(r"\b(reverse|rewind|boomerang)\b", m) and (span or here):
+        t0 = span[0] if span else at_src()
+        ops.append({"op": "set", "path": "reverses", "value": edl.get("reverses", []) + [{"at": t0, "duration": 1.2}]})
+        notes.append("boomerang")
+    if here and re.search(r"\b(cut|remove|delete)\b", m) and not any(o["op"] in ("remove_words", "remove_range") for o in ops):
+        hit = next((w for w in plan.words if w["out_start"] - 0.2 <= at <= w["out_end"] + 0.2), None)
+        if hit:
+            ops.append({"op": "remove_words", "from_word": hit["id"], "to_word": hit["id"]})
+            notes.append(f"cut '{hit['text']}'")
+    if here and re.search(r"\bzoom\b", m) and not any(o["op"] == "add_zoom" for o in ops):
+        hit = min(plan.words, key=lambda w: abs(w["out_start"] - at)) if plan.words else None
+        if hit:
+            ops.append({"op": "add_zoom", "word_id": hit["id"], "scale": 1.3})
+            notes.append("zoom there")
+    # audio
+    if re.search(r"\b(clean( up)?|fix|improve|enhance) (the |my )?(audio|sound|voice|mic)\b|\b(background )?noise\b|\becho\b|\bstudio (sound|quality)\b", m):
+        setp("audio.enhance", not re.search(r"\b(no|turn off) (audio )?(clean|enhance)", m), "audio cleaned up")
+    if re.search(r"\bbleep|\bcensor|\bswear", m):
+        setp("audio.bleep", not re.search(r"\b(don'?t|no) (bleep|censor)", m), "bleeps")
+    if re.search(r"\b(sound effects?|sfx|whooshes|pops)\b", m):
+        setp("audio.sfx", not re.search(r"\b(no|remove|without) (sound effects?|sfx)\b", m), "sound effects")
+    if re.search(r"\b(beat sync|on the beat|sync to (the )?music)\b", m):
+        setp("zooms.beat_sync", True, "synced to the beat")
+    # output size
+    for res in ("720p", "1080p", "1440p", "4k"):
+        if res in m:
+            setp("export.resolution", res, res)
+            break
+
     if re.search(r"\b(start over|reset( everything)?|back to default)\b", m):
         ops = [{"op": "reset"}]
         notes = ["reset to the default edit"]

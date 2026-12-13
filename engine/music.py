@@ -99,7 +99,12 @@ def ensure_track(name: str) -> Path:
     if name not in MOODS:
         name = "upbeat"
         return ensure_track(name)
-    wav = MUSIC_DIR / f"{name}.wav"
+    import os
+    import uuid
+
+    tag = uuid.uuid4().hex[:8]  # several renders may create the same bed at once: build privately, then swap in
+    wav = MUSIC_DIR / f".{name}.{tag}.wav"
+    tmp = MUSIC_DIR / f".{name}.{tag}.m4a"
     data = (synth(name) * 32767).astype(np.int16)
     with wave.open(str(wav), "wb") as w:
         w.setnchannels(2)
@@ -107,9 +112,10 @@ def ensure_track(name: str) -> Path:
         w.setframerate(SR)
         w.writeframes(data.tobytes())
     out = MUSIC_DIR / f"{name}.m4a"
-    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(wav), "-c:a", "aac", "-b:a", "160k", str(out)],
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(wav), "-c:a", "aac", "-b:a", "160k", str(tmp)],
                    check=True)
-    wav.unlink()
+    wav.unlink(missing_ok=True)
+    os.replace(tmp, out)
     return out
 
 
