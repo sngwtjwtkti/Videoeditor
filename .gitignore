@@ -10,3 +10,6 @@ assets/music/*.wav
 *.mov
 !assets/**/*.mp4
 .venv/
+assets/music/*.json
+assets/music/.*
+assets/sfx/

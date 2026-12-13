@@ -63,7 +63,17 @@ def run_prepare(store, pid: str) -> str | None:
     except Exception as ex:
         st.update_project(pid, status="error", error=str(ex)[:500])
         raise
-    v = st.add_version(pid, new_edl(), FIRST_SUMMARY, "system")
+    first = new_edl()
+    try:
+        brand = st.kv_get("brand_kits", "default")
+        if brand and brand["data"].get("apply_to_new"):
+            from engine import exports as _ex
+            from engine.edl import normalize as _norm
+
+            first = _norm(_ex.apply_style(first, _ex.brand_to_style(brand["data"])))
+    except Exception:
+        traceback.print_exc()
+    v = st.add_version(pid, first, FIRST_SUMMARY, "system")
     st.add_message(pid, "assistant", "Here's your first edit: I cut the pauses and filler words, added punch-in "
                    "zooms, word-by-word captions and music under your voice, and framed it vertical. "
                    "Tell me what to change.", v["id"], "system")
@@ -83,6 +93,7 @@ def run_render(store, pid: str, vid: str) -> None:
     music = next(iter(st.assets(pid, "music")), None)
     if music and edl.get("music", {}).get("track") == "custom":
         edl["music"]["asset_path"] = str(st.local_asset(pid, music))
+    overlay_paths = {a["id"]: str(st.local_asset(pid, a)) for a in st.assets(pid, "image")}
     last = [0.0]
 
     def prog(stage, p):
@@ -90,7 +101,7 @@ def run_render(store, pid: str, vid: str) -> None:
             last[0] = time.time()
             st.update_version(pid, vid, progress=round(0.05 + 0.9 * p, 3))
     try:
-        res = render_version(engine_dir(st, pid), edl, f"v{v['number']}", logo_path, prog)
+        res = render_version(engine_dir(st, pid), edl, f"v{v['number']}", logo_path, prog, overlay_paths)
         files_written()
         st.publish_render(pid, vid, {"video_path": Path(res["path"]), "poster_path": Path(res["poster"]),
                                      "srt_path": Path(res["srt"]) if res.get("srt") else None,
@@ -98,6 +109,78 @@ def run_render(store, pid: str, vid: str) -> None:
         st.update_version(pid, vid, status="done", progress=1.0, duration=res["duration"])
     except Exception as ex:
         st.update_version(pid, vid, status="error", error=str(ex)[:500])
+        fire_webhook(st, pid, {"event": "render.failed", "project_id": pid, "version_id": vid, "error": str(ex)[:300]})
+        raise
+    fire_webhook(st, pid, {"event": "render.done", "project_id": pid, "version_id": vid, "number": v["number"],
+                           "duration": res["duration"], "video_path": f"/files/{pid}/engine/renders/v{v['number']}.mp4"})
+
+
+def fire_webhook(store, pid: str, payload: dict) -> None:
+    """POST to the project's webhook URL, if it has one. Never breaks the job."""
+    try:
+        url = (store.get_project(pid) or {}).get("webhook_url")
+        if url and url.startswith(("https://", "http://")):
+            import httpx
+
+            httpx.post(url, json=payload, timeout=10.0)
+    except Exception:
+        traceback.print_exc()
+
+
+def run_export(store, pid: str, vid: str, kind: str, platform: str | None = None, title: str = "") -> dict:
+    """Extra outputs for a finished version: another platform, GIF, MP3, thumbnail, OTIO timeline."""
+    from engine import exports
+    from engine.pipeline import load_analysis
+    from engine.planner import build_plan
+
+    st = store
+    refresh_files()
+    v = st.get_version(pid, vid)
+    key = f"{kind}:{platform}" if platform else kind
+    ex = dict(v.get("exports") or {})
+    ex[key] = {"status": "working"}
+    st.update_version(pid, vid, exports=ex)
+    d = engine_dir(st, pid)
+    renders = d / "renders"
+    main_mp4 = renders / f"v{v['number']}.mp4"
+    try:
+        if kind == "platform":
+            e = exports.platform_edl(v["edl"], platform)
+            logo = next(iter(st.assets(pid, "logo")), None)
+            overlay_paths = {a["id"]: str(st.local_asset(pid, a)) for a in st.assets(pid, "image")}
+            res = render_version(d, e, f"v{v['number']}_{platform}", st.local_asset(pid, logo) if logo else None,
+                                 None, overlay_paths)
+            out = Path(res["path"])
+        elif kind == "gif":
+            out = exports.export_gif(main_mp4, renders / f"v{v['number']}.gif")
+        elif kind == "audio":
+            out = exports.export_audio(main_mp4, renders / f"v{v['number']}.mp3")
+        elif kind == "thumbnail":
+            analysis = load_analysis(d)
+            plan = build_plan(v["edl"], analysis)
+            if not title:
+                title = exports.metadata(plan, analysis, v["edl"]["format"]["platform"])["title"]
+                words = title.replace("…", "").split()
+                if len(words) > 6:  # thumbnails need a punchy few words, not a sentence
+                    title = " ".join(words[:6]).rstrip(",.;:") + "…"
+            times = exports.thumbnail_times(plan, analysis)
+            landscape = platform == "youtube" if platform else None
+            out = exports.export_thumbnail(d / "master.mp4", renders / f"v{v['number']}_thumb.jpg", title, landscape,
+                                           times, exports.face_centers(times, analysis))
+        elif kind == "otio":
+            plan = build_plan(v["edl"], load_analysis(d))
+            out = exports.export_otio(plan, "master.mp4", renders / f"v{v['number']}.otio")
+        else:
+            raise ValueError(f"unknown export {kind}")
+        files_written()
+        ex = dict(st.get_version(pid, vid).get("exports") or {})
+        ex[key] = {"status": "done", "path": str(out.relative_to(st.project_dir(pid)))}
+        st.update_version(pid, vid, exports=ex)
+        return ex[key]
+    except Exception as e2:
+        ex = dict(st.get_version(pid, vid).get("exports") or {})
+        ex[key] = {"status": "error", "error": str(e2)[:300]}
+        st.update_version(pid, vid, exports=ex)
         raise
 
 
@@ -120,6 +203,8 @@ class LocalWorker:
                     vid = run_prepare(self.store, *args)
                     if vid:
                         run_render(self.store, args[0], vid)
+                elif kind == "export":
+                    run_export(self.store, *args)
                 else:
                     run_render(self.store, *args)
             except Exception:  # never let one bad job kill the worker

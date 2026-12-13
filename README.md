@@ -31,6 +31,24 @@ raw talking clip  →  pauses + "um"s cut  →  punch-in zooms  →  word-by-wor
 - **Platforms:** TikTok, Reels, Shorts, YouTube, square, 4:5, each with its own size, loudness and safe zones.
 - **Chat editing:** every message makes a new version; undo; restore any version; a summary of what changed.
 
+## V2 features (built and tested)
+
+- **Story & pacing:** hook-first (strongest line moved to the start), pace presets (calm / normal / fast / hyper), pattern interrupts, J/L cuts, bad-take dropping (too dark / too short / blurry and silent), "make 3 shorts" from the best moments, "give me 3 versions" (Bold & punchy, Clean & calm, Cinematic).
+- **Time effects:** speed ramps on a phrase, freeze frames, reverse/boomerang, Ken Burns on photos.
+- **Look:** colour looks (cinematic, teal & orange, warm, cool, vintage, B&W, vibrant, moody, pastel), film grain, vignette, VHS, film.
+- **Camera & people:** stabilization (vidstab), rotation/levelling, background blur or colour replacement (people only), green screen, face blur.
+- **Transitions:** zoom, whip, slide, spin, glitch (+ crossfade, dips).
+- **Graphics:** title card, lower-third name tag, end card / call to action, progress bar, keyword emojis, image pop-ins, captions that move off the face.
+- **Audio:** noise clean-up and voice polish, profanity bleep, auto sound effects (whoosh, pop, ding, riser, impact: synthesised, no licensing), music looped on bar lines, zooms snapped to the beat.
+- **Outputs:** other platforms (YouTube 16:9, square, 4:5, vertical), GIF, MP3, smart thumbnail (face + title), OpenTimelineIO timeline (opens in Resolve/Premiere/Final Cut), title + description + hashtags + chapters, 720p–4K, public share page.
+- **Editing:** click a word in the transcript to cut or restore it, timeline strip, "cut this / zoom here / freeze here" use the paused moment, brand kit (auto-applied to new videos), saved styles ("save this style as X" / "use style X").
+- **Infra:** import from a link, webhooks on render done/failed, **MCP server** at `/mcp` (Streamable HTTP, `Authorization: Bearer <access key>`): tools `list_projects`, `create_project_from_url`, `get_project`, `edit_video`, `export_video`, `get_transcript`.
+
+### Not built yet (each needs an account/key you don't have yet)
+Google Drive / Dropbox pickers (app keys), auto-tagging + footage search (Gemini or Twelve Labs), stock b-roll (Pexels key), AI images (fal.ai), AI voiceover (ElevenLabs), speaker identification (Hugging Face token for pyannote), licensed-music checks (ACRCloud), upload moderation (Hive/AWS), caption translation and Claude-written scripts (needs Anthropic credit). Also still to come: split screen / picture-in-picture, speaker-follow, screen-recording cursor zooms, montage from silent b-roll, the full manual timeline editor.
+
+Emoji images: Twemoji (CC-BY 4.0) via emoji-datasource-twitter. Fonts: Montserrat, Anton (SIL OFL).
+
 ## Live on Modal (production)
 
 Every push to `main` runs the tests, then deploys with `modal deploy modal_app.py` (GitHub Action).

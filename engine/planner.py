@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .config import WORK_FPS
+from .config import PACES, WORK_FPS
 
 STOPWORDS = set("""a an and are as at be but by for from has have i if in into is it its me my of on or our so
 that the their them then there these they this to too was we were what when where which who will with you your
@@ -23,10 +23,26 @@ class Segment:
     src_end: float
     out_start: float = 0.0
     out_end: float = 0.0
+    speed: float = 1.0
+    kind: str = "normal"   # normal | freeze (holds src_start) | reverse (plays src range backwards)
+    hold: float = 0.0      # freeze length in output seconds
 
     @property
     def src_dur(self) -> float:
         return self.src_end - self.src_start
+
+    @property
+    def out_len(self) -> float:
+        return self.hold if self.kind == "freeze" else self.src_dur / self.speed
+
+    def src_at(self, t_out: float) -> float:
+        """Source time shown at output time t_out (inside this segment)."""
+        off = (t_out - self.out_start) * self.speed
+        if self.kind == "freeze":
+            return self.src_start
+        if self.kind == "reverse":
+            return max(self.src_start, self.src_end - off)
+        return min(self.src_end, self.src_start + off)
 
 
 @dataclass
@@ -38,19 +54,23 @@ class Plan:
     removed: list[dict] = field(default_factory=list)     # what was cut and why (for explanations / UI)
     emphasis_word_ids: list[int] = field(default_factory=list)
     dropped_sentences: list[int] = field(default_factory=list)
+    hook_sentence: int | None = None
+    beats: list[float] = field(default_factory=list)       # music beat times (output seconds), set by renderer
+    image_spans: list[tuple[float, float]] = field(default_factory=list)  # photo clips (source seconds)
 
     def to_dict(self) -> dict:
         return {"duration": round(self.duration, 3), "speed": self.speed,
-                "segments": [{"src_start": s.src_start, "src_end": s.src_end,
+                "segments": [{"src_start": s.src_start, "src_end": s.src_end, "kind": s.kind, "speed": s.speed,
                               "out_start": round(s.out_start, 3), "out_end": round(s.out_end, 3)}
                              for s in self.segments],
                 "removed": self.removed, "emphasis_word_ids": self.emphasis_word_ids,
-                "dropped_sentences": self.dropped_sentences, "word_count": len(self.words)}
+                "dropped_sentences": self.dropped_sentences, "word_count": len(self.words),
+                "hook_sentence": self.hook_sentence}
 
     def src_to_out(self, t: float) -> float | None:
         for s in self.segments:
-            if s.src_start - 1e-6 <= t <= s.src_end + 1e-6:
-                return s.out_start + (t - s.src_start) / self.speed
+            if s.kind == "normal" and s.src_start - 1e-6 <= t <= s.src_end + 1e-6:
+                return s.out_start + (t - s.src_start) / s.speed
         return None
 
 
@@ -198,7 +218,33 @@ def pick_emphasis(words: list[dict], kept_ids: set[int], min_gap: float = 3.0) -
 
 
 # ------------------------------------------------------------------ the plan
+def hook_score(sentence: dict, words: list[dict]) -> float:
+    """How well a line works as an opener: bold claims, numbers, questions, 'you', short and punchy."""
+    ws = [words[i] for i in sentence["word_ids"] if not words[i].get("filler")]
+    if len(ws) < 3:
+        return -1
+    text = " ".join(w["text"] for w in ws).lower()
+    toks = [re.sub(r"[^a-z0-9']", "", w["text"].lower()) for w in ws]
+    content = [t for t in toks if t and t not in STOPWORDS]
+    score = len(content) * 0.8
+    score += 3 * bool(re.search(r"\d", text)) + 3 * text.rstrip().endswith("?") + 2 * text.rstrip().endswith("!")
+    score += 2 * sum(t in ("you", "your") for t in toks)
+    score += 3 * bool(re.search(r"\b(never|always|secret|mistake|stop|nobody|everyone|most people|biggest|best|worst|"
+                                 r"how to|why|truth|actually|hard|easy|free|money|million)\b", text))
+    if len(ws) > 22:
+        score -= (len(ws) - 22) * 0.5
+    return score
+
+
 def build_plan(edl: dict, analysis: dict) -> Plan:
+    import copy as _copy
+    edl = _copy.deepcopy(edl)
+    if edl["cuts"].get("pace"):
+        ms, pad_, cut_s, emph_s, intr = PACES[edl["cuts"]["pace"]]
+        edl["cuts"]["min_silence"], edl["cuts"]["padding"] = ms, pad_
+        edl["zooms"]["cut_scale"], edl["zooms"]["emphasis_scale"] = cut_s, emph_s
+        if not edl["zooms"].get("interrupts"):
+            edl["zooms"]["interrupts"] = intr
     cuts = edl["cuts"]
     words = analysis.get("words", [])
     sentences = analysis.get("sentences", [])
@@ -250,7 +296,20 @@ def build_plan(edl: dict, analysis: dict) -> Plan:
         removals.append((a, b))
         removed_info.append({"reason": "manual", "start": a, "end": b})
 
+    if cuts.get("drop_bad_clips", True):
+        spans = analysis.get("clips") or []
+        if len(spans) > 1:  # never empty a single-clip project
+            for sp in spans:
+                if sp.get("bad"):
+                    removals.append((sp["start"], sp["end"]))
+                    removed_info.append({"reason": "bad_clip", "clip": sp["index"], "why": sp.get("bad"),
+                                         "start": sp["start"], "end": sp["end"]})
+
     kept_force = [(a, b) for a, b in cuts["kept_ranges"]]
+    # photos and speech-free b-roll have no words to keep: never let silence removal delete them
+    for sp in analysis.get("clips") or []:
+        if not sp.get("bad") and (sp.get("kind") == "image" or sp.get("speech", 1.0) < 0.05):
+            kept_force.append((sp["start"] + 0.02, sp["end"] - 0.02))
     removals = _subtract(_merge(removals), kept_force)
     keep = _subtract(base, removals)
 
@@ -294,15 +353,58 @@ def build_plan(edl: dict, analysis: dict) -> Plan:
     keep = _merge(keep, gap=0.06)
     keep = [(a, b) for a, b in keep if b - a >= 0.25] or [(start, end)]
 
+    # hook first: move the strongest line (if it isn't already the opener) to the very start
+    hook_sid = None
+    if cuts.get("hook_first") and len(sentences) > 2:
+        cands = [x for x in sentences if x["id"] not in dropped and not x.get("filler_only")]
+        if cands:
+            best = max(cands, key=lambda x: hook_score(x, words))
+            first_kept = min(cands, key=lambda x: x["start"])
+            if best["id"] != first_kept["id"] and hook_score(best, words) > hook_score(first_kept, words):
+                a, b = best["start"] - 0.05, best["end"] + 0.12
+                hook_parts = [(max(x, a), min(y, b)) for x, y in keep if min(y, b) - max(x, a) > 0.05]
+                if hook_parts:
+                    keep = hook_parts + _subtract(keep, [(a, b)])
+                    keep = [(x, y) for x, y in keep if y - x >= 0.2]
+                    hook_sid = best["id"]
+
+    # build segments, then apply speed ramps, freezes and reverses (all in source time)
+    raw = [Segment(round(a, 3), round(b, 3), speed=speed) for a, b in keep]
+    for r in edl.get("speed_ramps") or []:
+        ra, rb = r["at"], r["at"] + r["duration"]
+        nxt = []
+        for sg in raw:
+            if sg.kind != "normal" or rb <= sg.src_start or ra >= sg.src_end:
+                nxt.append(sg)
+                continue
+            for x, y, sp in ((sg.src_start, max(sg.src_start, ra), sg.speed),
+                             (max(sg.src_start, ra), min(sg.src_end, rb), sg.speed * r["speed"]),
+                             (min(sg.src_end, rb), sg.src_end, sg.speed)):
+                if y - x > 0.02:
+                    nxt.append(Segment(round(x, 3), round(y, 3), speed=sp))
+        raw = nxt
+    for kind, events in (("freeze", edl.get("freezes") or []), ("reverse", edl.get("reverses") or [])):
+        for ev in events:
+            at = ev["at"] if kind == "freeze" else ev["at"] + ev["duration"]
+            for i, sg in enumerate(raw):
+                if sg.kind == "normal" and sg.src_start <= at <= sg.src_end:
+                    head = Segment(sg.src_start, round(at, 3), speed=sg.speed)
+                    tail = Segment(round(at, 3), sg.src_end, speed=sg.speed)
+                    if kind == "freeze":
+                        mid = Segment(round(at, 3), round(at, 3), kind="freeze", hold=ev["duration"])
+                    else:
+                        mid = Segment(round(max(sg.src_start, ev["at"]), 3), round(at, 3), speed=sg.speed, kind="reverse")
+                    raw[i:i + 1] = [x for x in (head, mid, tail) if x.kind != "normal" or x.src_dur > 0.02]
+                    break
     segs, t = [], 0.0
-    for a, b in keep:
-        s = Segment(round(a, 3), round(b, 3))
-        s.out_start = t
-        t += s.src_dur / speed
-        s.out_end = t
-        segs.append(s)
+    for sg in raw:
+        sg.out_start = t
+        t += sg.out_len
+        sg.out_end = t
+        segs.append(sg)
     plan = Plan(segments=segs, duration=t, speed=speed, removed=removed_info,
-                dropped_sentences=sorted(dropped))
+                dropped_sentences=sorted(dropped), hook_sentence=hook_sid)
+    plan.image_spans = [(c["start"], c["end"]) for c in analysis.get("clips") or [] if c.get("kind") == "image"]
 
     # words that survive, placed on the output timeline
     filler_cut_ids = {r["word_id"] for r in removed_info if r["reason"] == "filler"}
@@ -313,6 +415,8 @@ def build_plan(edl: dict, analysis: dict) -> Plan:
         # the segment this word overlaps most (speech-to-text timings can spill into pauses)
         best, seg = 0.0, None
         for s in segs:
+            if s.kind != "normal":
+                continue
             ov = min(w["end"], s.src_end) - max(w["start"], s.src_start)
             if ov > best:
                 best, seg = ov, s
@@ -326,12 +430,13 @@ def build_plan(edl: dict, analysis: dict) -> Plan:
         prev = plan.words[-1]["text"] if plan.words else "."
         if prev[-1:] in ".!?" and nw["text"][:1].islower():
             nw["text"] = nw["text"][:1].upper() + nw["text"][1:]  # sentence start after a cut filler
-        nw["out_start"] = round(seg.out_start + (a - seg.src_start) / speed, 3)
-        nw["out_end"] = round(seg.out_start + (b - seg.src_start) / speed, 3)
+        nw["out_start"] = round(seg.out_start + (a - seg.src_start) / seg.speed, 3)
+        nw["out_end"] = round(seg.out_start + (b - seg.src_start) / seg.speed, 3)
         nw["segment"] = segs.index(seg)
         plan.words.append(nw)
         kept_ids.add(w["id"])
 
+    plan.words.sort(key=lambda w: w["out_start"])
     z = edl["zooms"]
     if z["enabled"] and z["emphasis"]:
         ids = z["emphasis_words"] if z.get("emphasis_words") is not None else pick_emphasis(words, kept_ids)
@@ -345,41 +450,84 @@ def _ease(x: np.ndarray) -> np.ndarray:
     return x * x * (3 - 2 * x)
 
 
+def src_time_curve(plan: Plan, fps: int = WORK_FPS) -> tuple[np.ndarray, np.ndarray]:
+    """For every output frame: which source second it shows, and which segment it belongs to."""
+    n = max(1, int(round(plan.duration * fps)))
+    src_t = np.full(n, plan.segments[-1].src_end if plan.segments else 0.0)
+    seg_i = np.full(n, max(0, len(plan.segments) - 1), dtype=np.int32)
+    for si, s in enumerate(plan.segments):
+        i0, i1 = int(round(s.out_start * fps)), int(round(s.out_end * fps))
+        for k in range(i0, min(i1, n)):
+            src_t[k] = s.src_at(k / fps)
+            seg_i[k] = si
+    return src_t, seg_i
+
+
+def _snap(t: float, beats: list[float], tol: float = 0.25) -> float:
+    if not beats:
+        return t
+    b = min(beats, key=lambda x: abs(x - t))
+    return b if abs(b - t) <= tol else t
+
+
 def zoom_curve(edl: dict, plan: Plan, fps: int = WORK_FPS) -> np.ndarray:
+    import copy as _copy
+    edl = _copy.deepcopy(edl)
+    if edl["cuts"].get("pace"):
+        _, _, cut_s, emph_s, intr = PACES[edl["cuts"]["pace"]]
+        edl["zooms"]["cut_scale"], edl["zooms"]["emphasis_scale"] = cut_s, emph_s
+        if not edl["zooms"].get("interrupts"):
+            edl["zooms"]["interrupts"] = intr
     n = max(1, int(round(plan.duration * fps)))
     t = np.arange(n) / fps
     zc = np.ones(n, dtype=np.float32)
     z = edl["zooms"]
+    src_t, seg_i = src_time_curve(plan, fps)
+    # Ken Burns: photos slowly push in, whatever else is going on
+    for a, b in plan.image_spans:
+        m = (src_t >= a) & (src_t <= b)
+        if m.any():
+            zc[m] *= 1 + 0.12 * np.clip((src_t[m] - a) / max(0.1, b - a), 0, 1)
     if not z["enabled"]:
         return zc
     if z["on_cuts"] and len(plan.segments) > 1:
         for i, s in enumerate(plan.segments):
             if i % 2 == 1:
-                zc[(t >= s.out_start) & (t < s.out_end)] = z["cut_scale"]
-    boosts = np.ones(n, dtype=np.float32)
+                zc[(t >= s.out_start) & (t < s.out_end)] *= z["cut_scale"]
+    beats = plan.beats if z.get("beat_sync", True) else []
     words = {w["id"]: w for w in plan.words}
     pushes = []
     for wid in plan.emphasis_word_ids:
         w = words.get(wid)
         if w:
-            pushes.append((w["out_start"] - 0.25, w["out_start"], w["out_end"] + 0.45, z["emphasis_scale"],
-                           w["segment"]))
+            peak = _snap(w["out_start"], beats)
+            pushes.append((peak - 0.25, peak, max(peak, w["out_end"]) + 0.45, z["emphasis_scale"], w["segment"]))
     for m in z["manual"]:
         o = plan.src_to_out(m["at"])
         if o is not None:
-            seg = next(i for i, s in enumerate(plan.segments) if s.out_start - 1e-6 <= o <= s.out_end + 1e-6)
-            pushes.append((o - 0.2, o, o + m["duration"], m["scale"], seg))
-    for a, peak, hold_end, scale, seg_i in pushes:
-        seg = plan.segments[seg_i]
-        rel = np.ones(n, dtype=np.float32)
+            si = next(i for i, s in enumerate(plan.segments) if s.out_start - 1e-6 <= o <= s.out_end + 1e-6)
+            pushes.append((o - 0.2, o, o + m["duration"], m["scale"], si))
+    # pattern interrupts: if the frame hasn't changed for a while, give it a small push
+    if z.get("interrupts", 0) > 0:
+        gap = z["interrupts"]
+        events = sorted([s.out_start for s in plan.segments] + [p[1] for p in pushes])
+        last = 0.0
+        for ev in events + [plan.duration]:
+            while ev - last > gap * 1.4:
+                at = _snap(last + gap, beats)
+                si = int(seg_i[min(n - 1, int(at * fps))])
+                pushes.append((at - 0.2, at, at + 1.1, 1.0 + (z["cut_scale"] - 1.0) * 0.8 + 0.04, si))
+                last = at
+            last = max(last, ev)
+    boosts = np.ones(n, dtype=np.float32)
+    for a, peak, hold_end, scale, si in pushes:
+        seg = plan.segments[si]
         up = _ease((t - a) / max(0.01, peak - a))
         down = 1 - _ease((t - hold_end) / 0.35)
         shape = np.minimum(up, down)
         shape[(t < seg.out_start) | (t >= seg.out_end)] = 0  # pushes never cross a cut
-        base = zc / 1.0
-        target = np.maximum(scale, base)
-        rel = 1 + shape * (target / base - 1)
-        boosts = np.maximum(boosts, rel)
+        target = np.maximum(scale, zc)
+        boosts = np.maximum(boosts, 1 + shape * (target / zc - 1))
     return zc * boosts
 
 
@@ -392,16 +540,11 @@ def face_curve(analysis: dict, plan: Plan, fps: int = WORK_FPS) -> tuple[np.ndar
     ft = np.array([f["t"] for f in faces])
     fx = np.array([f["x"] for f in faces])
     fy = np.array([f["y"] for f in faces])
-    # resample on a fine source grid and smooth (calm camera, no jitter)
     grid = np.arange(0, analysis["duration"] + 0.1, 0.1)
     gx, gy = np.interp(grid, ft, fx), np.interp(grid, ft, fy)
     k = np.exp(-0.5 * (np.arange(-12, 13) / 5.0) ** 2)
     k /= k.sum()
     gx = np.convolve(np.pad(gx, 12, mode="edge"), k, mode="valid")
     gy = np.convolve(np.pad(gy, 12, mode="edge"), k, mode="valid")
-    src_t = np.full(n, plan.segments[-1].src_end if plan.segments else 0.0)
-    for s in plan.segments:
-        i0, i1 = int(round(s.out_start * fps)), int(round(s.out_end * fps))
-        idx = np.arange(i0, min(i1, n))
-        src_t[idx] = s.src_start + (idx / fps - s.out_start) * plan.speed
+    src_t, _ = src_time_curve(plan, fps)
     return np.interp(src_t, grid, gx).astype(np.float32), np.interp(src_t, grid, gy).astype(np.float32)

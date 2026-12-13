@@ -65,4 +65,13 @@ HARD_FILLERS = {"um", "umm", "ummm", "uh", "uhh", "uhm", "erm", "er", "ah", "ahh
 SOFT_FILLERS = {"like", "so", "basically", "actually", "literally", "right", "okay", "ok", "well"}
 SOFT_FILLER_PHRASES = [("you", "know"), ("i", "mean"), ("kind", "of"), ("sort", "of")]
 
-TRANSITIONS = ["cut", "crossfade", "dip_black", "dip_white"]
+TRANSITIONS = ["cut", "crossfade", "dip_black", "dip_white", "zoom", "whip", "slide", "spin", "glitch"]
+LOOKS = ["none", "cinematic", "warm", "cool", "vintage", "bw", "vibrant", "moody", "teal_orange", "pastel"]
+PACES = {
+    # min_silence, padding, jump-cut zoom, emphasis zoom, interrupt every N s (0 = off)
+    "calm": (0.9, 0.22, 1.06, 1.12, 0.0),
+    "normal": (0.45, 0.10, 1.12, 1.22, 0.0),
+    "fast": (0.30, 0.06, 1.14, 1.25, 3.5),
+    "hyper": (0.20, 0.04, 1.18, 1.30, 2.2),
+}
+RESOLUTIONS = {"720p": 720, "1080p": 1080, "1440p": 1440, "4k": 2160}

@@ -3,37 +3,45 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Cutroom (ugly V1)</title>
+<title>Cutroom (ugly V2)</title>
 <style>
   body { font-family: system-ui, sans-serif; margin: 0; background: #f2f2f2; color: #111; }
   header { background: #111; color: #fff; padding: 8px 14px; display: flex; gap: 14px; align-items: center; }
-  header b { font-size: 18px; }
-  header small { color: #aaa; }
-  main { display: grid; grid-template-columns: 240px 1fr 380px; gap: 10px; padding: 10px; }
-  section { background: #fff; border: 1px solid #ccc; padding: 10px; }
-  h3 { margin: 0 0 8px; font-size: 14px; text-transform: uppercase; color: #555; }
+  header b { font-size: 18px; } header small { color: #aaa; }
+  main { display: grid; grid-template-columns: 230px 1fr 390px; gap: 10px; padding: 10px; }
+  @media (max-width: 1000px) { main { grid-template-columns: 1fr; } }
+  section { background: #fff; border: 1px solid #ccc; padding: 10px; min-width: 0; }
+  h3 { margin: 10px 0 6px; font-size: 13px; text-transform: uppercase; color: #555; }
   #projects div { padding: 6px; border-bottom: 1px solid #eee; cursor: pointer; }
   #projects div.on { background: #ffe600; }
-  video { width: 100%; max-height: 70vh; background: #000; }
+  video { width: 100%; max-height: 62vh; background: #000; }
   #status { font-size: 13px; margin: 6px 0; }
   .bar { height: 8px; background: #ddd; } .bar > i { display: block; height: 100%; background: #0a7; width: 0; }
-  #log { height: 46vh; overflow: auto; border: 1px solid #ddd; padding: 6px; background: #fafafa; }
+  #timeline { position: relative; height: 22px; background: #333; margin: 6px 0; cursor: pointer; }
+  #timeline span { position: absolute; top: 0; height: 100%; border-right: 1px solid #111; }
+  #timeline em { position: absolute; top: -2px; width: 2px; height: 26px; background: #f33; }
+  #log { height: 40vh; overflow: auto; border: 1px solid #ddd; padding: 6px; background: #fafafa; }
   .m { margin: 6px 0; padding: 6px 8px; border-radius: 6px; white-space: pre-wrap; font-size: 14px; }
   .user { background: #dbeafe; margin-left: 30px; } .assistant { background: #eee; margin-right: 30px; }
   .sum { font-size: 12px; color: #555; margin-top: 4px; }
   #chatform { display: flex; gap: 6px; margin-top: 8px; } #chatform input { flex: 1; padding: 8px; }
-  button { padding: 7px 10px; cursor: pointer; }
+  button { padding: 6px 9px; cursor: pointer; }
   #versions div { font-size: 13px; padding: 4px 0; border-bottom: 1px solid #eee; }
   #versions div.cur { font-weight: bold; }
-  #transcript { font-size: 14px; line-height: 1.7; max-height: 26vh; overflow: auto; }
-  #transcript s { color: #b00; } #transcript .drop { color: #999; }
+  #transcript { font-size: 14px; line-height: 1.8; max-height: 24vh; overflow: auto; }
+  #transcript span.w { cursor: pointer; border-radius: 3px; padding: 0 1px; }
+  #transcript span.w:hover { background: #ffe600; }
+  #transcript span.cut { color: #b00; text-decoration: line-through; }
+  #transcript .drop span.w { color: #999; }
   .chips button { font-size: 12px; padding: 4px 7px; margin: 2px; }
-  textarea { width: 100%; height: 220px; font-family: monospace; font-size: 11px; }
-  .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 13px; }
+  textarea { width: 100%; height: 200px; font-family: monospace; font-size: 11px; }
+  .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 13px; margin: 4px 0; }
+  #meta-out { font-size: 13px; white-space: pre-wrap; background: #fafafa; border: 1px solid #ddd; padding: 6px; display: none; }
+  label { font-size: 12px; }
 </style>
 </head>
 <body>
-<header><b>CUTROOM</b><small>ugly V1: upload → type → watch</small><span id="meta" style="margin-left:auto;font-size:12px"></span></header>
+<header><b>CUTROOM</b><small>ugly V2: upload → type → watch</small><span id="meta" style="margin-left:auto;font-size:12px"></span></header>
 <main>
   <section>
     <h3>New video</h3>
@@ -42,25 +50,39 @@
       <input name="title" placeholder="title (optional)" style="width:95%"><br><br>
       <button>Upload &amp; auto-edit</button>
     </form>
+    <div class="row"><input id="url" placeholder="…or paste a video link" style="flex:1"><button onclick="fromUrl()">Import</button></div>
     <div id="upmsg" style="font-size:12px"></div>
-    <h3 style="margin-top:16px">Projects</h3>
+    <h3>Projects</h3>
     <div id="projects"></div>
+    <details style="margin-top:10px"><summary>Brand kit</summary>
+      <div class="row"><label>Caption style <select id="b_caption_style"><option></option><option>pop</option><option>karaoke</option><option>bold</option><option>boxed</option><option>minimal</option></select></label></div>
+      <div class="row"><label>Highlight <input id="b_highlight_color" type="color" value="#ffe600"></label></div>
+      <div class="row"><label>Music <select id="b_music_track"><option></option><option>upbeat</option><option>chill</option><option>cinematic</option></select></label></div>
+      <div class="row"><label>Look <select id="b_look"><option></option><option>cinematic</option><option>warm</option><option>cool</option><option>vintage</option><option>vibrant</option><option>moody</option><option>teal_orange</option><option>pastel</option><option>bw</option></select></label></div>
+      <div class="row"><label>End card <input id="b_cta_text" placeholder="Follow for more"></label></div>
+      <div class="row"><label><input type="checkbox" id="b_apply_to_new"> use on every new video</label></div>
+      <button onclick="saveBrand()">Save brand kit</button>
+    </details>
   </section>
 
   <section>
     <h3 id="ptitle">Pick or upload a video</h3>
     <video id="player" controls playsinline></video>
+    <div id="timeline" title="cuts in this version (click to jump)"></div>
     <div id="status"></div>
     <div class="bar"><i id="prog"></i></div>
-    <div class="row" id="downloads" style="margin-top:6px"></div>
-    <h3 style="margin-top:12px">Transcript <small style="text-transform:none;color:#888">(red = cut, grey = dropped sentence)</small></h3>
+    <div class="row" id="downloads"></div>
+    <div class="row" id="exports"></div>
+    <div id="meta-out"></div>
+    <h3>Transcript <small style="text-transform:none;color:#888">(click a word to cut it, click a red word to bring it back)</small></h3>
     <div id="transcript"></div>
-    <details style="margin-top:10px"><summary>Logo &amp; music uploads</summary>
-      <div class="row" style="margin-top:6px">Logo: <input type="file" id="logo" accept="image/*"> <button onclick="upAsset('logo')">upload</button></div>
-      <div class="row">Music: <input type="file" id="music" accept="audio/*"> <button onclick="upAsset('music')">upload</button>
-        <small>(then say "use my music")</small></div>
+    <details style="margin-top:10px"><summary>Uploads: logo, music, images</summary>
+      <div class="row">Logo: <input type="file" id="logo" accept="image/*"> <button onclick="upAsset('logo')">upload</button></div>
+      <div class="row">Music: <input type="file" id="music" accept="audio/*"> <button onclick="upAsset('music')">upload</button></div>
+      <div class="row">Image pop-in: <input type="file" id="image" accept="image/*"> <button onclick="upAsset('image')">upload at current moment</button></div>
     </details>
-    <details style="margin-top:6px"><summary>Advanced: edit the recipe (EDL) by hand</summary>
+    <details style="margin-top:6px"><summary>Webhook + advanced recipe (EDL)</summary>
+      <div class="row"><input id="hook" placeholder="https://… called when a render finishes" style="flex:1"><button onclick="saveHook()">Save webhook</button></div>
       <textarea id="edl"></textarea><button onclick="saveEdl()">Render this recipe</button>
     </details>
   </section>
@@ -69,17 +91,20 @@
     <h3>Chat <small id="brain" style="text-transform:none;color:#888"></small></h3>
     <div id="log"></div>
     <div class="chips">
-      <button>make it 30 seconds</button><button>karaoke captions</button><button>bold captions</button>
-      <button>chill music</button><button>no music</button><button>more zooms</button><button>tighter cuts</button>
-      <button>warmer</button><button>make it square</button><button>youtube</button><button>smooth transitions</button><button>undo</button>
+      <button>give me 3 versions</button><button>make 3 shorts</button><button>make it 30 seconds</button>
+      <button>karaoke captions</button><button>bold captions</button><button>start with the best line</button>
+      <button>cinematic look</button><button>blur my background</button><button>add emojis</button>
+      <button>add a progress bar</button><button>add sound effects</button><button>clean up the audio</button>
+      <button>zoom transitions</button><button>fast paced</button><button>freeze here</button>
+      <button>chill music</button><button>make it square</button><button>undo</button>
     </div>
-    <form id="chatform"><input id="msg" placeholder="Type what you want…" autocomplete="off"><button>Send</button></form>
-    <h3 style="margin-top:12px">Versions</h3>
+    <form id="chatform"><input id="msg" placeholder="Type what you want… (&quot;here&quot; = where the video is paused)" autocomplete="off"><button>Send</button></form>
+    <h3>Versions</h3>
     <div id="versions"></div>
   </section>
 </main>
 <script>
-let PID = null, DATA = null, shownVideo = null, poll = null;
+let PID = null, DATA = null, shownVideo = null, poll = null, TRANSCRIPT = null, CUR = null;
 const $ = s => document.querySelector(s);
 const api = async (url, opts={}) => {
   const r = await fetch(url, opts);
@@ -88,6 +113,7 @@ const api = async (url, opts={}) => {
   if (!r.ok) throw new Error(j.detail || r.statusText);
   return j;
 };
+const post = (url, body) => api(url, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body||{})});
 let asked = false;
 function unlock() {
   if (asked) return; asked = true;
@@ -98,37 +124,39 @@ function unlock() {
     location.reload();
   }
 }
+function esc(s){ return String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
 
 async function loadMeta() {
   const m = await api('/api/meta');
   $('#meta').textContent = `brain: ${m.brain} · storage: ${m.store}`;
   $('#brain').textContent = m.brain === 'claude' ? '(Claude)' : '(free local brain)';
+  try { const b = await api('/api/brand'); for (const [k, v] of Object.entries(b)) { const el = $('#b_' + k); if (el) { if (el.type === 'checkbox') el.checked = !!v; else el.value = v; } } } catch (e) {}
 }
 async function loadProjects() {
   const ps = await api('/api/projects');
   $('#projects').innerHTML = ps.map(p => `<div data-id="${p.id}" class="${p.id===PID?'on':''}">${esc(p.title)}<br><small>${p.status}${p.duration? ' · '+p.duration.toFixed(0)+'s raw':''}</small></div>`).join('') || '<small>none yet</small>';
-  document.querySelectorAll('#projects div[data-id]').forEach(d => d.onclick = () => open(d.dataset.id));
+  document.querySelectorAll('#projects div[data-id]').forEach(d => d.onclick = () => openProject(d.dataset.id));
 }
-function esc(s){ return String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
-
-async function open(id) {
+async function openProject(id) {
   PID = id; shownVideo = null; loadProjects(); await refresh(); loadTranscript();
-  clearInterval(poll); poll = setInterval(refresh, 1500);
+  clearInterval(poll); poll = setInterval(refresh, 2000);
 }
 async function refresh() {
   if (!PID) return;
   DATA = await api(`/api/projects/${PID}`);
   const p = DATA.project, vs = DATA.versions;
   $('#ptitle').textContent = p.title;
+  $('#hook').value = $('#hook').value || p.webhook_url || '';
   const cur = vs.find(v => v.id === p.current_version_id) || vs[vs.length-1];
+  CUR = cur;
   let st = '', pr = 0;
-  if (p.status !== 'ready') { st = p.status === 'error' ? 'Error: ' + p.error : `Processing (transcribing, finding faces)…`; pr = p.progress;
-    $('#downloads').innerHTML = p.status === 'error' ? `<button onclick="retry()">Retry processing</button>` : ''; }
-  else if (cur) {
-    st = cur.status === 'done' ? `Version ${cur.number} · ${cur.duration?.toFixed(1)}s` :
-         cur.status === 'error' ? 'Render error: ' + cur.error : `Rendering version ${cur.number}…`;
+  if (p.status !== 'ready') {
+    st = p.status === 'error' ? 'Error: ' + p.error : `Processing (transcribing, finding faces)…`; pr = p.progress;
+    $('#downloads').innerHTML = p.status === 'error' ? `<button onclick="retry()">Retry processing</button>` : '';
+  } else if (cur) {
+    st = cur.status === 'done' ? `Version ${cur.number}${cur.label ? ' · ' + cur.label : ''} · ${cur.duration?.toFixed(1)}s` :
+         cur.status === 'error' ? 'Render error: ' + cur.error : `Rendering version ${cur.number}${cur.label ? ' (' + cur.label + ')' : ''}…`;
     pr = cur.progress;
-    // keep showing the newest finished render while the next one is being made
     const ready = cur.status === 'done' ? cur : vs.slice().reverse().find(v => v.status === 'done');
     if (ready && ready.video_url && shownVideo !== ready.id && (cur.status === 'done' || !$('#player').src)) {
       shownVideo = ready.id; $('#player').src = ready.video_url; loadTranscript();
@@ -136,12 +164,49 @@ async function refresh() {
     }
     if (!$('#edl').value) $('#edl').value = JSON.stringify(cur.edl, null, 1);
     $('#downloads').innerHTML = cur.status === 'done' ?
-      `<a href="${cur.video_url}" download>⬇ MP4</a> <a href="${cur.srt_url||'#'}" download>⬇ SRT</a> <a href="${cur.vtt_url||'#'}" download>⬇ VTT</a>` : '';
+      `<a href="${cur.video_url}" download>⬇ MP4</a> <a href="${cur.srt_url||'#'}" download>⬇ SRT</a> <a href="${cur.vtt_url||'#'}" download>⬇ VTT</a>
+       <button onclick="share()">${cur.share_url ? 'Copy share link' : 'Share link'}</button> <button onclick="metaInfo()">Title + hashtags</button>` : '';
+    renderExports(cur);
   }
   $('#status').textContent = st;
   $('#prog').style.width = Math.round((pr||0)*100) + '%';
   renderLog(); renderVersions(cur);
 }
+function renderExports(v) {
+  if (!v || v.status !== 'done') { $('#exports').innerHTML = ''; return; }
+  const ex = v.exports || {};
+  const btn = (kind, platform, label) => {
+    const key = platform ? `${kind}:${platform}` : kind; const e = ex[key];
+    if (e && e.status === 'done') return `<a href="${e.url}" download>⬇ ${label}</a>`;
+    if (e && (e.status === 'working' || e.status === 'queued')) return `<span>${label}…</span>`;
+    if (e && e.status === 'error') return `<button title="${esc(e.error)}" onclick="doExport('${kind}','${platform||''}')">${label} (retry)</button>`;
+    return `<button onclick="doExport('${kind}','${platform||''}')">${label}</button>`;
+  };
+  $('#exports').innerHTML = 'Also: ' + [btn('platform','youtube','YouTube 16:9'), btn('platform','square','Square'), btn('platform','tiktok','Vertical'),
+    btn('thumbnail',null,'Thumbnail'), btn('gif',null,'GIF'), btn('audio',null,'MP3'), btn('otio',null,'Timeline (OTIO)')].join(' ');
+}
+async function doExport(kind, platform) {
+  await post(`/api/projects/${PID}/versions/${CUR.id}/export`, {kind, platform: platform || null}); refresh();
+}
+async function share() {
+  const r = CUR.share_url ? {share_url: CUR.share_url} : await post(`/api/projects/${PID}/versions/${CUR.id}/share`);
+  const url = location.origin + r.share_url;
+  try { await navigator.clipboard.writeText(url); } catch (e) {}
+  alert('Public link (anyone with it can watch):\n' + url); refresh();
+}
+async function metaInfo() {
+  const m = await api(`/api/projects/${PID}/versions/${CUR.id}/metadata`);
+  const el = $('#meta-out'); el.style.display = 'block';
+  el.textContent = `TITLE: ${m.title}\n\nDESCRIPTION:\n${m.description}\n\nHASHTAGS: ${m.hashtags.join(' ')}`;
+}
+function renderTimeline() {
+  const tl = $('#timeline'); if (!TRANSCRIPT) { tl.innerHTML = ''; return; }
+  const plan = TRANSCRIPT.plan, D = plan.duration || 1;
+  const colors = {normal: ['#3a7', '#2b6'], freeze: ['#38f','#38f'], reverse: ['#c6f','#c6f']};
+  tl.innerHTML = plan.segments.map((s, i) => `<span style="left:${s.out_start/D*100}%;width:${(s.out_end-s.out_start)/D*100}%;background:${(colors[s.kind]||colors.normal)[i%2]}" title="${s.kind} ${s.out_start.toFixed(1)}–${s.out_end.toFixed(1)}s"></span>`).join('') + '<em id="ph"></em>';
+}
+setInterval(() => { const ph = $('#ph'); const v = $('#player'); if (ph && TRANSCRIPT && v.duration) ph.style.left = (v.currentTime / TRANSCRIPT.plan.duration * 100) + '%'; }, 200);
+$('#timeline').onclick = e => { const r = e.currentTarget.getBoundingClientRect(); if (TRANSCRIPT) $('#player').currentTime = (e.clientX - r.left) / r.width * TRANSCRIPT.plan.duration; };
 function renderLog() {
   const log = $('#log'), atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
   const vById = Object.fromEntries(DATA.versions.map(v => [v.id, v]));
@@ -154,32 +219,46 @@ function renderLog() {
 }
 function renderVersions(cur) {
   $('#versions').innerHTML = DATA.versions.slice().reverse().map(v =>
-    `<div class="${cur && v.id===cur.id?'cur':''}">v${v.number} · ${v.status}${v.duration? ' · '+v.duration.toFixed(1)+'s':''}
-     <button onclick="play('${v.id}')">▶</button> <button onclick="restore('${v.id}')">restore</button><br>
+    `<div class="${cur && v.id===cur.id?'cur':''}">v${v.number}${v.label ? ' · ' + esc(v.label) : ''} · ${v.status}${v.duration? ' · '+v.duration.toFixed(1)+'s':''}
+     <button onclick="play('${v.id}')">▶</button> <button onclick="restore('${v.id}')">use this</button><br>
      <small>${esc((v.summary||'').split('\n')[0])}</small></div>`).join('');
 }
 function play(id) { const v = DATA.versions.find(x => x.id === id); if (v && v.video_url) { $('#player').src = v.video_url; shownVideo = id; } }
-async function retry() { await api(`/api/projects/${PID}/retry`, {method:'POST'}); refresh(); }
-async function restore(id) { await api(`/api/projects/${PID}/versions/${id}/restore`, {method:'POST'}); shownVideo = null; refresh(); }
+async function retry() { await post(`/api/projects/${PID}/retry`); refresh(); }
+async function restore(id) { await post(`/api/projects/${PID}/versions/${id}/restore`); shownVideo = null; refresh(); }
 
 async function loadTranscript() {
   try {
-    const t = await api(`/api/projects/${PID}/transcript`);
-    $('#transcript').innerHTML = t.sentences.map(s => `<span class="${s.dropped?'drop':''}">` +
-      s.words.map(w => w.kept ? `<span title="${w.out_start}s">${esc(w.text)}</span>` : `<s>${esc(w.text)}</s>`).join(' ') + '</span>').join(' ');
+    TRANSCRIPT = await api(`/api/projects/${PID}/transcript`);
+    $('#transcript').innerHTML = TRANSCRIPT.sentences.map(s => `<span class="${s.dropped?'drop':''}">` +
+      s.words.map(w => `<span class="w ${w.kept?'':'cut'}" data-id="${w.id}" data-kept="${w.kept?1:0}" title="${w.kept ? 'at ' + w.out_start + 's: click to cut' : 'click to bring back'}">${esc(w.text)}</span>`).join(' ') + '</span>').join(' ');
+    document.querySelectorAll('#transcript span.w').forEach(el => el.onclick = () => toggleWord(+el.dataset.id, el.dataset.kept === '1'));
+    renderTimeline();
   } catch (e) { $('#transcript').textContent = ''; }
+}
+async function toggleWord(id, kept) {
+  const op = kept ? 'remove_words' : 'restore_words';
+  await post(`/api/projects/${PID}/versions`, {ops: [{op, from_word: id, to_word: id}], note: kept ? 'Cut a word in the transcript' : 'Brought a word back'});
+  shownVideo = null; refresh();
 }
 
 $('#up').onsubmit = async e => {
   e.preventDefault(); $('#upmsg').textContent = 'Uploading…';
-  try { const p = await api('/api/projects', {method:'POST', body:new FormData(e.target)}); $('#upmsg').textContent = ''; e.target.reset(); open(p.id); }
+  try { const p = await api('/api/projects', {method:'POST', body:new FormData(e.target)}); $('#upmsg').textContent = ''; e.target.reset(); openProject(p.id); }
   catch (err) { $('#upmsg').textContent = err.message; }
 };
+async function fromUrl() {
+  const url = $('#url').value.trim(); if (!url) return; $('#upmsg').textContent = 'Downloading…';
+  try { const p = await post('/api/projects/from_url', {url}); $('#upmsg').textContent = ''; $('#url').value=''; openProject(p.id); }
+  catch (err) { $('#upmsg').textContent = err.message; }
+}
 async function send(text) {
   if (!PID || !text) return;
   $('#msg').value = '';
   DATA.messages.push({role:'user', content:text}); renderLog();
-  try { await api(`/api/projects/${PID}/chat`, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({message:text})}); }
+  const v = $('#player');
+  const at = v.src && !isNaN(v.currentTime) ? v.currentTime : null;
+  try { await post(`/api/projects/${PID}/chat`, {message: text, at}); }
   catch (err) { DATA.messages.push({role:'assistant', content:'⚠ '+err.message}); renderLog(); return; }
   shownVideo = null; refresh();
 }
@@ -188,14 +267,26 @@ document.querySelectorAll('.chips button').forEach(b => b.onclick = () => send(b
 async function upAsset(kind) {
   const f = $('#'+kind).files[0]; if (!f || !PID) return;
   const fd = new FormData(); fd.append('file', f);
-  await api(`/api/projects/${PID}/assets/${kind}`, {method:'POST', body:fd});
+  const a = await api(`/api/projects/${PID}/assets/${kind}`, {method:'POST', body:fd});
+  if (kind === 'image') {
+    // pop the image in at the moment the player is paused (converted to source time)
+    const t = $('#player').currentTime || 0;
+    const seg = TRANSCRIPT && TRANSCRIPT.plan.segments.find(s => s.out_start <= t && t <= s.out_end);
+    const src = seg ? seg.src_start + (t - seg.out_start) * (seg.speed || 1) : t;
+    const edl = JSON.parse(JSON.stringify(CUR.edl)); edl.overlays = (edl.overlays || []).concat([{asset: a.id, at: src, duration: 3, position: 'upper', size: 0.55}]);
+    await post(`/api/projects/${PID}/versions`, {edl, note: 'Added an image pop-in'}); shownVideo = null; refresh(); return;
+  }
   send(kind === 'logo' ? 'add my logo' : 'use my music');
 }
 async function saveEdl() {
-  try { const edl = JSON.parse($('#edl').value);
-    await api(`/api/projects/${PID}/versions`, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({edl, note:'Edited the recipe by hand'})});
-    shownVideo = null; refresh();
-  } catch (e) { alert(e.message); }
+  try { const edl = JSON.parse($('#edl').value); await post(`/api/projects/${PID}/versions`, {edl, note:'Edited the recipe by hand'}); shownVideo = null; refresh(); }
+  catch (e) { alert(e.message); }
+}
+async function saveHook() { await api(`/api/projects/${PID}/webhook`, {method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify({url: $('#hook').value.trim() || null})}); alert('Saved'); }
+async function saveBrand() {
+  const b = {}; ['caption_style','highlight_color','music_track','look','cta_text'].forEach(k => { const v = $('#b_'+k).value; if (v) b[k] = v; });
+  b.apply_to_new = $('#b_apply_to_new').checked;
+  await api('/api/brand', {method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify(b)}); alert('Brand kit saved. Say "use my brand kit" on any video.');
 }
 loadMeta(); loadProjects();
 </script>
