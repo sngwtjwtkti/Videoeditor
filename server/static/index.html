@@ -213,7 +213,8 @@ function renderLog() {
   log.innerHTML = DATA.messages.map(m => {
     const v = m.version_id && vById[m.version_id];
     const sum = (m.role === 'assistant' && v && v.summary && v.created_by === 'chat') ? `<div class="sum">→ v${v.number}: ${esc(v.summary)}</div>` : '';
-    return `<div class="m ${m.role}">${esc(m.content)}${sum}</div>`;
+    const tag = (m.role === 'assistant' && m.brain && m.brain.startsWith('claude')) ? `<div class="sum">🧠 ${esc(m.brain)}</div>` : '';
+    return `<div class="m ${m.role}">${esc(m.content)}${sum}${tag}</div>`;
   }).join('');
   if (atBottom) log.scrollTop = log.scrollHeight;
 }

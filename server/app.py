@@ -228,7 +228,9 @@ def chat(pid: str, body: ChatIn):
     if res["changed"]:
         version = store.add_version(pid, res["edl"], res["summary"], "chat")
         worker.submit("render", pid, version["id"])
-    store.add_message(pid, "assistant", res["reply"], version["id"] if version else None, res["brain"])
+    cost = (res.get("usage") or {}).get("cost_usd")
+    store.add_message(pid, "assistant", res["reply"], version["id"] if version else None,
+                      f"{res['brain']} (${cost:.4f})" if cost is not None else res["brain"])
     return {"reply": res["reply"], "summary": res["summary"], "brain": res["brain"], "usage": res["usage"],
             "errors": res["errors"], "version": _version_out(pid, version) if version else None}
 

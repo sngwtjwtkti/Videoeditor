@@ -63,3 +63,21 @@ def chat(message: str, edl: dict, analysis: dict, history: list[dict] | None = N
     return {"reply": out["reply"], "ops": out["ops"], "errors": errors, "edl": new_edl,
             "changed": new_edl != edl, "summary": explain(edl, new_edl, plan, new_plan),
             "brain": brain, "usage": usage, "duration": round(new_plan.duration, 2)}
+
+
+def first_edit(edl: dict, analysis: dict) -> dict | None:
+    """Claude makes the first edit itself. Returns None when Claude isn't available (defaults are used)."""
+    if which_brain() != "claude":
+        return None
+    from . import claude
+
+    edl = normalize(edl)
+    plan = build_plan(edl, analysis)
+    try:
+        out = claude.direct(edl, analysis, plan)
+    except Exception as ex:
+        return {"error": _short_error(ex)}
+    new_edl, errors = apply_ops(edl, out["ops"], analysis, plan)
+    new_plan = build_plan(new_edl, analysis)
+    return {"reply": out["reply"], "edl": new_edl, "errors": errors, "usage": out.get("usage"),
+            "summary": explain(edl, new_edl, plan, new_plan), "duration": round(new_plan.duration, 2)}

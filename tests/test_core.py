@@ -142,7 +142,7 @@ def test_claude_brain_with_fake_client(analysis, monkeypatch):
                 "reply": "Switched to karaoke captions and dropped the second sentence.",
                 "changes": [{"op": "set", "path": "captions.style", "value": "karaoke"},
                             {"op": "drop_sentences", "ids": [1]}]})
-            return types.SimpleNamespace(content=[block], usage=types.SimpleNamespace(input_tokens=1234, output_tokens=56))
+            return types.SimpleNamespace(content=[block], usage=types.SimpleNamespace(input_tokens=1234, output_tokens=56, cache_read_input_tokens=0, cache_creation_input_tokens=0))
 
     fake = types.SimpleNamespace(Anthropic=lambda: types.SimpleNamespace(messages=FakeMessages()))
     monkeypatch.setitem(__import__("sys").modules, "anthropic", fake)
@@ -153,10 +153,12 @@ def test_claude_brain_with_fake_client(analysis, monkeypatch):
     assert r["brain"] == "claude" and r["edl"]["captions"]["style"] == "karaoke"
     assert 1 in r["edl"]["cuts"]["drop_sentences"] and r["usage"]["input_tokens"] == 1234
     assert captured["tool_choice"]["name"] == "edit_video"
-    roles = [m["role"] for m in captured["messages"]]
-    assert roles[0] == "user" and roles[-1] == "user"
-    assert all(a != b for a, b in zip(roles, roles[1:]))
-    assert "12:think" in captured["messages"][-1]["content"]  # transcript with word ids reaches Claude
+    msgs = captured["messages"]
+    assert len(msgs) == 1 and msgs[0]["role"] == "user"
+    blocks = msgs[0]["content"]
+    assert "12:think" in blocks[0]["text"] and blocks[0]["cache_control"]["type"] == "ephemeral"  # cached transcript
+    assert "karaoke and lose the second sentence" in blocks[1]["text"]
+    assert captured["system"][0]["cache_control"]["type"] == "ephemeral"
 
 
 def test_claude_failure_falls_back(analysis, monkeypatch):
