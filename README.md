@@ -31,7 +31,17 @@ raw talking clip  →  pauses + "um"s cut  →  punch-in zooms  →  word-by-wor
 - **Platforms:** TikTok, Reels, Shorts, YouTube, square, 4:5, each with its own size, loudness and safe zones.
 - **Chat editing:** every message makes a new version; undo; restore any version; a summary of what changed.
 
-## Run it
+## Live on Modal (production)
+
+Every push to `main` runs the tests, then deploys with `modal deploy modal_app.py` (GitHub Action).
+
+- **App:** UI + API (`web`), `prepare_job` and `render_job` each run in their own Modal container and scale to zero.
+- **Files:** Modal Volume `cutroom-data`. **Rows:** Supabase. **Keys:** Modal Secret `cutroom`.
+- **Lock:** the app asks for an access key (stored in Supabase table `app_config`, key `access_key`).
+- **Cost guard rails:** at most 3 render containers and 2 web containers, 30-minute job timeout, 1 retry.
+- GitHub needs only `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET` (repository secrets).
+
+## Run it locally
 
 ```bash
 # needs ffmpeg on PATH (with libass), Python 3.11+
@@ -58,7 +68,7 @@ Tests (no network, no paid calls): `python -m pytest -q`
 
 ## Storage
 
-With `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` set, projects, versions and messages go to the **Videoeditor** Supabase project (tables already created, see `supabase/migrations/`) and files go to its private `media` bucket. Without them, everything is saved under `.data/`.
+With `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` set, projects, versions and messages go to the **Videoeditor** Supabase project (tables already created, see `supabase/migrations/`). Video files stay next to the renderer (the Modal Volume in production). Without the Supabase keys, everything is saved under `.data/`.
 
 ## API (also what the future MCP server wraps)
 
@@ -75,6 +85,7 @@ With `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` set, projects, versions and me
 ## Known V1 limits (honest list)
 
 - Music: three placeholder beds synthesised locally (upbeat, chill, cinematic) plus your own upload. A licensed library is the next step.
-- Rendering runs on CPU in the server process (about real-time for a 1080×1920 short on 2 cores). The queue is in-process; Trigger.dev/Modal workers come in V2 with the same job functions.
+- Rendering runs on CPU (about real-time for a 1080×1920 short on 2 cores).
+- Uploads go through the web function, which has a 150-second request limit: very large files on slow connections can time out (direct-to-storage uploads are a V2 item).
 - Speech-to-text model `small.en` is English-only; set `CUTROOM_WHISPER_MODEL=small` for other languages.
 - The UI is deliberately ugly. It exists to see the engine work.

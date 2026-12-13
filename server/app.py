@@ -9,8 +9,10 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse, RedirectResponse
+import hmac
+
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -23,7 +25,7 @@ from engine.music import list_tracks
 from engine.pipeline import load_analysis
 from engine.planner import build_plan
 
-from .jobs import Worker
+from . import jobs
 from .store import make_store
 
 def _load_dotenv(path: Path) -> None:
@@ -39,9 +41,40 @@ def _load_dotenv(path: Path) -> None:
 
 
 _load_dotenv(Path(__file__).resolve().parent.parent / ".env")
-app = FastAPI(title="Cutroom", version="0.1.0")
+app = FastAPI(title="Cutroom", version="0.2.0")
 store = make_store()
-worker = Worker(store)
+worker = jobs.make_worker(store)
+
+
+def _access_key() -> str | None:
+    """Who may use this server. Env var wins; in production the key lives in Supabase
+    (table app_config, key 'access_key'), so nobody has to paste it anywhere."""
+    if os.environ.get("CUTROOM_ACCESS_KEY"):
+        return os.environ["CUTROOM_ACCESS_KEY"]
+    if store.kind == "supabase":
+        try:
+            rows = store._get("app_config", key="eq.access_key")
+            return rows[0]["value"] if rows else None
+        except Exception:
+            return None
+    return None
+
+
+ACCESS_KEY = _access_key()
+
+@app.middleware("http")
+async def require_key(request: Request, call_next):
+    path = request.url.path
+    if ACCESS_KEY and not (path == "/" or path.startswith("/static") or path == "/api/health"):
+        given = request.headers.get("x-cutroom-key") or request.cookies.get("cutroom_key") or ""
+        if not hmac.compare_digest(given.encode(), ACCESS_KEY.encode()):
+            return JSONResponse({"detail": "locked"}, status_code=401)
+    return await call_next(request)
+
+
+@app.get("/api/health")
+def health():
+    return {"ok": True, "store": store.kind, "worker": type(worker).__name__, "locked": bool(ACCESS_KEY)}
 STATIC = Path(__file__).parent / "static"
 
 
@@ -57,6 +90,10 @@ def _project_or_404(pid: str) -> dict:
 
 
 def _analysis(pid: str) -> dict:
+    try:
+        return load_analysis(_engine_dir(pid))
+    except FileNotFoundError:
+        jobs.refresh_files()  # written by a job container moments ago?
     try:
         return load_analysis(_engine_dir(pid))
     except FileNotFoundError:
@@ -233,11 +270,11 @@ def get_version(pid: str, vid: str):
 def files(pid: str, path: str):
     base = store.project_dir(pid).resolve()
     p = (base / path).resolve()
-    if base not in p.parents or not p.is_file():
-        if store.kind == "supabase":
-            url = store.file_url(pid, path)
-            if url:
-                return RedirectResponse(url)
+    if base not in p.parents:
+        raise HTTPException(404, "File not found")
+    if not p.is_file():
+        jobs.refresh_files()  # a job container may have just written it
+    if not p.is_file():
         raise HTTPException(404, "File not found")
     return FileResponse(p)
 

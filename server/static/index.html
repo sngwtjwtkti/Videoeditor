@@ -84,9 +84,20 @@ const $ = s => document.querySelector(s);
 const api = async (url, opts={}) => {
   const r = await fetch(url, opts);
   const j = await r.json().catch(() => ({}));
+  if (r.status === 401) { unlock(); throw new Error('locked'); }
   if (!r.ok) throw new Error(j.detail || r.statusText);
   return j;
 };
+let asked = false;
+function unlock() {
+  if (asked) return; asked = true;
+  const k = prompt('Cutroom access key:');
+  if (k) {
+    const secure = location.protocol === 'https:' ? '; Secure' : '';
+    document.cookie = `cutroom_key=${encodeURIComponent(k.trim())}; path=/; max-age=31536000; SameSite=Lax${secure}`;
+    location.reload();
+  }
+}
 
 async function loadMeta() {
   const m = await api('/api/meta');
