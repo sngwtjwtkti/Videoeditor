@@ -73,10 +73,26 @@ def run_prepare(store, pid: str) -> str | None:
             first = _norm(_ex.apply_style(first, _ex.brand_to_style(brand["data"])))
     except Exception:
         traceback.print_exc()
+    # the real editor: Claude watches the transcript and makes the first cut + style decisions
+    from engine.pipeline import load_analysis
+
+    from brain import first_edit
+    directed = None
+    try:
+        directed = first_edit(first, load_analysis(engine_dir(st, pid)))
+    except Exception:
+        traceback.print_exc()
+    if directed and directed.get("edl"):
+        cost = (directed.get("usage") or {}).get("cost_usd")
+        v = st.add_version(pid, directed["edl"], directed["summary"] or FIRST_SUMMARY, "system")
+        st.add_message(pid, "assistant", directed["reply"] + " Tell me what to change.", v["id"],
+                       f"claude (${cost:.4f})" if cost is not None else "claude")
+        return v["id"]
     v = st.add_version(pid, first, FIRST_SUMMARY, "system")
+    note = f" (Claude couldn't make this edit: {directed['error']})" if directed and directed.get("error") else ""
     st.add_message(pid, "assistant", "Here's your first edit: I cut the pauses and filler words, added punch-in "
                    "zooms, word-by-word captions and music under your voice, and framed it vertical. "
-                   "Tell me what to change.", v["id"], "system")
+                   "Tell me what to change." + note, v["id"], "system")
     return v["id"]
 
 
