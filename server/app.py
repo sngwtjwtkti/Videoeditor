@@ -1,4 +1,4 @@
-"""Cutroom API + the tiny UI.
+"""Cutroom API + the web app (server/static: index.html, app.css, app.js).
 
 Run:  uvicorn server.app:app --port 8000   then open http://localhost:8000
 """
