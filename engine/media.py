@@ -122,23 +122,42 @@ def make_proxy(master: str | Path, dst: str | Path, short_side: int = PROXY_SHOR
     return dst
 
 
+def content_box(w: float, h: float, W: float, H: float) -> list[float]:
+    """Where a w x h clip sits inside a W x H master frame (fitted, centred), as 0-1 fractions."""
+    if not (w and h and W and H):
+        return [0.0, 0.0, 1.0, 1.0]
+    f = min(W / w, H / h)
+    cw, ch = w * f / W, h * f / H
+    return [round((1 - cw) / 2, 4), round((1 - ch) / 2, 4), round((1 + cw) / 2, 4), round((1 + ch) / 2, 4)]
+
+
 def concat_clips(paths: list[Path], dst: Path) -> list[dict]:
-    """Join working-format clips into one master source. Returns each clip's span."""
+    """Join working-format clips into one master source. Returns each clip's span, with `box`:
+    where the clip's own picture sits in the master frame (the rest is a blurred fill)."""
     if len(paths) == 1:
         shutil.copyfile(paths[0], dst)
-        return [{"index": 0, "start": 0.0, "end": probe(dst)["duration"]}]
-    # clips may differ in size: pad each to the largest frame, then concat
+        return [{"index": 0, "start": 0.0, "end": probe(dst)["duration"], "box": [0.0, 0.0, 1.0, 1.0]}]
+    # clips may differ in size: fit each into the largest frame over a blurred, darkened copy of
+    # itself (never black bars), then concat
     infos = [probe(p) for p in paths]
     W = max(i["width"] for i in infos)
     H = max(i["height"] for i in infos)
     W, H = W - W % 2, H - H % 2
+    bw, bh = max(2, (W // 8) // 2 * 2), max(2, (H // 8) // 2 * 2)
     args, filt, spans, t = [], [], [], 0.0
     for i, (p, info) in enumerate(zip(paths, infos)):
         args += ["-i", str(p)]
-        filt.append(f"[{i}:v]scale={W}:{H}:force_original_aspect_ratio=decrease,"
-                    f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={WORK_FPS}[v{i}];"
-                    f"[{i}:a]aresample={WORK_AUDIO_RATE},aformat=channel_layouts=stereo[a{i}]")
-        spans.append({"index": i, "start": round(t, 3), "end": round(t + info["duration"], 3)})
+        box = content_box(info["width"], info["height"], W, H)
+        if box == [0.0, 0.0, 1.0, 1.0] or (info["width"] == W and info["height"] == H):
+            filt.append(f"[{i}:v]scale={W}:{H},setsar=1,fps={WORK_FPS}[v{i}]")
+        else:
+            filt.append(f"[{i}:v]split=2[f{i}][b{i}];"
+                        f"[b{i}]scale={bw}:{bh}:force_original_aspect_ratio=increase,crop={bw}:{bh},"
+                        f"gblur=sigma=6,eq=brightness=-0.10:saturation=1.15,scale={W}:{H}[bb{i}];"
+                        f"[f{i}]scale={W}:{H}:force_original_aspect_ratio=decrease,setsar=1[ff{i}];"
+                        f"[bb{i}][ff{i}]overlay=(W-w)/2:(H-h)/2,setsar=1,fps={WORK_FPS}[v{i}]")
+        filt.append(f"[{i}:a]aresample={WORK_AUDIO_RATE},aformat=channel_layouts=stereo[a{i}]")
+        spans.append({"index": i, "start": round(t, 3), "end": round(t + info["duration"], 3), "box": box})
         t += info["duration"]
     filt.append("".join(f"[v{i}][a{i}]" for i in range(len(paths))) + f"concat=n={len(paths)}:v=1:a=1[v][a]")
     run(["ffmpeg", "-y", "-loglevel", "error", *args, "-filter_complex", ";".join(filt),

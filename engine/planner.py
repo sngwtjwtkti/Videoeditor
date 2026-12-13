@@ -26,6 +26,13 @@ class Segment:
     speed: float = 1.0
     kind: str = "normal"   # normal | freeze (holds src_start) | reverse (plays src range backwards)
     hold: float = 0.0      # freeze length in output seconds
+    # montage shots only
+    motion: str = ""       # push_in | pull_out | pan_left | pan_right | pan_up | pan_down | punch | drift
+    box: list | None = None  # where the clip's own picture sits in the source frame (0-1)
+    flash: float = 0.0     # white flash on the first frames (0-1)
+    shake: float = 0.0     # camera shake on the first frames (0-1)
+    trans: bool = False    # this cut gets the transition (montages only transition on bar lines)
+    clip: int = -1
 
     @property
     def src_dur(self) -> float:
@@ -57,6 +64,7 @@ class Plan:
     hook_sentence: int | None = None
     beats: list[float] = field(default_factory=list)       # music beat times (output seconds), set by renderer
     image_spans: list[tuple[float, float]] = field(default_factory=list)  # photo clips (source seconds)
+    montage: dict | None = None                            # set when the edit is a beat-cut montage
 
     def to_dict(self) -> dict:
         return {"duration": round(self.duration, 3), "speed": self.speed,
@@ -65,7 +73,11 @@ class Plan:
                              for s in self.segments],
                 "removed": self.removed, "emphasis_word_ids": self.emphasis_word_ids,
                 "dropped_sentences": self.dropped_sentences, "word_count": len(self.words),
-                "hook_sentence": self.hook_sentence}
+                "hook_sentence": self.hook_sentence,
+                **({"montage": {**self.montage, "shots": [{"clip": s.clip, "motion": s.motion,
+                                                           "out_start": round(s.out_start, 3),
+                                                           "out_end": round(s.out_end, 3)} for s in self.segments]}}
+                   if self.montage else {})}
 
     def src_to_out(self, t: float) -> float | None:
         for s in self.segments:
@@ -238,6 +250,8 @@ def hook_score(sentence: dict, words: list[dict]) -> float:
 
 def build_plan(edl: dict, analysis: dict) -> Plan:
     import copy as _copy
+    if montage_on(edl, analysis):
+        return build_montage(edl, analysis)
     edl = _copy.deepcopy(edl)
     if edl["cuts"].get("pace"):
         ms, pad_, cut_s, emph_s, intr = PACES[edl["cuts"]["pace"]]
@@ -444,6 +458,279 @@ def build_plan(edl: dict, analysis: dict) -> Plan:
     return plan
 
 
+# ------------------------------------------------------------------ montage: photos and b-roll cut to the beat
+def montage_on(edl: dict, analysis: dict) -> bool:
+    """A montage when nobody talks: all photos, or footage with (almost) no words."""
+    mode = (edl.get("montage") or {}).get("mode", "auto")
+    if mode in ("on", "off"):
+        return mode == "on"
+    clips = [c for c in analysis.get("clips") or [] if not c.get("bad")]
+    if clips and all(c.get("kind") == "image" for c in clips):
+        return True
+    dur = float(analysis.get("duration") or 0)
+    words = [w for w in analysis.get("words") or [] if not w.get("filler")]
+    return dur > 1.5 and len(words) / dur < 0.4
+
+
+def montage_grid(edl: dict) -> dict:
+    """Beat times of the edit's music (output seconds from 0), looped, plus where the drop is."""
+    from .music import MOODS, beat_map
+
+    mus = edl.get("music") or {}
+    info = None
+    if mus.get("enabled", True) and mus.get("asset_path"):
+        try:
+            from .fx import track_beats
+
+            got = track_beats(mus["asset_path"])
+            if len(got.get("beats") or []) >= 8:
+                info = {"tempo": got.get("tempo") or 0.0, "beats": list(got["beats"]), "bars": got.get("bars") or [],
+                        "duration": got.get("duration") or 0.0, "intro_beats": 0}
+        except Exception:  # noqa: BLE001 - no beat detector available: fall back to a steady grid
+            info = None
+    if info is None and mus.get("enabled", True) and mus.get("track") in MOODS:
+        info = beat_map(mus["track"])
+    if info is None:  # no music (or unreadable): a steady 120 bpm grid still gives the cuts a rhythm
+        info = {"tempo": 120.0, "beats": [k * 0.5 for k in range(128)], "bars": [k * 2.0 for k in range(33)],
+                "duration": 64.0, "intro_beats": 4}
+    beats = [float(b) for b in info["beats"]]
+    loop = info["bars"][-1] if mus.get("fit_to_bars", True) and info.get("bars") else (info.get("duration") or 0)
+    if loop and loop > 2:
+        beats = [b for b in beats if b < loop - 0.05]
+        reps = int(900 // loop) + 1
+        beats = [b + k * loop for k in range(reps) for b in beats]
+    if not beats or beats[0] > 0.05:
+        beats = [0.0] + beats
+    step = float(np.median(np.diff(beats[:64]))) if len(beats) > 2 else 0.5
+    return {"beats": beats, "beat": step, "tempo": float(info.get("tempo") or 60 / step),
+            "intro": int(info.get("intro_beats") or 4)}
+
+
+def _platform_aspect(edl: dict) -> float:
+    from .config import PLATFORMS
+
+    p = PLATFORMS.get((edl.get("format") or {}).get("platform"), {})
+    return float(p.get("width", 1080)) / float(p.get("height", 1920))
+
+
+def _montage_clips(edl: dict, analysis: dict) -> list[dict]:
+    dur = float(analysis.get("duration") or 0)
+    clips = analysis.get("clips") or [{"index": 0, "start": 0.0, "end": dur, "kind": "video"}]
+    good = [c for c in clips if not c.get("bad")] or list(clips)
+    cuts = edl.get("cuts") or {}
+    lo = float(cuts.get("trim_start") or 0.0)
+    hi = float(cuts.get("trim_end") or dur or 1e9)
+    removed = [tuple(r) for r in cuts.get("removed_ranges") or []]
+    out = []
+    for c in good:
+        a, b = max(c["start"] + 0.02, lo), min(c["end"] - 0.02, hi)
+        if b - a < 0.1:
+            continue
+        parts = [(x, y) for x, y in _subtract([(a, b)], removed) if y - x >= 0.1]
+        if not parts:
+            continue
+        out.append({"index": int(c.get("index", len(out))), "kind": c.get("kind") or "video", "ranges": parts,
+                    "box": c.get("box")})
+    order = (edl.get("montage") or {}).get("order")
+    if order:
+        by = {c["index"]: c for c in out}
+        picked = [by[i] for i in order if i in by]
+        if picked:
+            out = picked
+    return out
+
+
+def _content_aspect(box, analysis: dict) -> float | None:
+    W, H = analysis.get("width"), analysis.get("height")
+    if not box or not W or not H:
+        return None
+    bw, bh = (box[2] - box[0]) * W, (box[3] - box[1]) * H
+    return bw / bh if bh > 0 else None
+
+
+def build_montage(edl: dict, analysis: dict) -> Plan:
+    """Shots cut on the music's beats: a quick tease over the build, the best shot on the drop,
+    then one shot every 1, 2 or 4 beats, each with its own move, ending on a bar line."""
+    mt = edl.get("montage") or {}
+    grid = montage_grid(edl)
+    B = grid["beats"]
+    clips = _montage_clips(edl, analysis)
+    if not clips:
+        dur = float(analysis.get("duration") or 1.0)
+        clips = [{"index": 0, "kind": "video", "ranges": [(0.0, dur)], "box": None}]
+    pace = (edl.get("cuts") or {}).get("pace") or "fast"
+    bps = mt.get("beats_per_shot") or {"hyper": 1, "fast": 2, "normal": 2, "calm": 4}.get(pace, 2)
+    intro = max(1, grid["intro"])
+    A = _platform_aspect(edl)
+
+    # main shots: every clip once (long b-roll gives up to three different moments)
+    units: list[tuple[dict, int, int]] = []
+    shot_s = bps * grid["beat"]
+    for c in clips:
+        if c["kind"] == "image":
+            units.append((c, 0, 1))
+        else:
+            total = sum(y - x for x, y in c["ranges"])
+            n = int(min(3, max(1, total // max(0.5, shot_s * 1.6))))
+            units += [(c, i, n) for i in range(n)]
+    target = mt.get("target_duration") or (edl.get("cuts") or {}).get("target_duration")
+    hook = bool(mt.get("hook", True))
+    start_beat = intro if hook else 0
+    min_main = max(8, 2 * bps)
+    base, rep = list(units), 1
+    while len(units) * bps < min_main or (target and B[min(len(B) - 1, start_beat + len(units) * bps)] < target - shot_s / 2):
+        units += [(c, (i + rep) % max(1, n) if c["kind"] != "image" else rep, n) for c, i, n in base]
+        rep += 1
+        if len(units) > 400:
+            break
+    if target:
+        while len(units) > 2 and B[min(len(B) - 1, start_beat + len(units) * bps)] > target + shot_s / 2:
+            units.pop()
+
+    # beat ranges of every shot
+    shots: list[dict] = []
+    if hook:
+        hc = [i for i in (mt.get("hook_clips") or [])]
+        by = {c["index"]: c for c in clips}
+        tease = [by[i] for i in hc if i in by] or (list(reversed(clips[1:])) or clips)
+        for k in range(intro):
+            shots.append({"clip": tease[k % len(tease)], "sub": k // max(1, len(tease)) + 1, "n": 3,
+                          "b0": k, "b1": k + 1, "role": "hook"})
+    b = start_beat
+    for c, i, n in units:
+        shots.append({"clip": c, "sub": i, "n": n, "b0": b, "b1": b + bps, "role": "main"})
+        b += bps
+    last = shots[-1]
+    end = last["b0"] + max(bps, 4)
+    end = int(np.ceil(end / 4.0) * 4)
+    last["b1"], last["role"] = end, "end"
+    end = min(end, len(B) - 1)
+    last["b1"] = end
+
+    drop_beat = intro
+    segs: list[Segment] = []
+    prev_motion = ""
+    for si, sh in enumerate(shots):
+        t0, t1 = B[sh["b0"]], B[sh["b1"]]
+        L = t1 - t0
+        if L <= 0.02:
+            continue
+        c = sh["clip"]
+        if c["kind"] == "image":
+            x, y = max(c["ranges"], key=lambda r: r[1] - r[0])
+            mid = round((x + y) / 2, 3)
+            seg = Segment(mid, mid, kind="freeze", hold=L)
+        else:
+            x, y = max(c["ranges"], key=lambda r: r[1] - r[0])
+            rl = y - x
+            if rl >= L:
+                frac = (sh["sub"] % max(1, sh["n"]) + 0.5) / max(1, sh["n"])
+                a = x + (rl - L) * min(1.0, max(0.0, frac))
+                seg = Segment(round(a, 3), round(a + L, 3))
+            elif rl >= L * 0.5:
+                seg = Segment(round(x, 3), round(y, 3), speed=rl / L)
+            else:
+                mid = round((x + y) / 2, 3)
+                seg = Segment(mid, mid, kind="freeze", hold=L)
+        seg.out_start, seg.out_end = t0, t1
+        seg.box, seg.clip = c.get("box"), c["index"]
+        # the move
+        if sh["role"] == "hook" or sh["b0"] == drop_beat:
+            motion = "punch"
+        elif sh["role"] == "end":
+            motion = "push_in"
+        else:
+            ca = _content_aspect(c.get("box"), analysis)
+            if ca and ca > A * 1.6 and si % 3 != 2:
+                motion = "pan_left" if prev_motion != "pan_left" else "pan_right"
+            elif ca and ca < A / 1.6 and si % 3 != 2:
+                motion = "pan_up" if prev_motion != "pan_up" else "pan_down"
+            else:
+                cyc = ["push_in", "pull_out", "drift", "push_in", "pan_right", "pull_out", "pan_left"]
+                motion = cyc[si % len(cyc)]
+                if motion == prev_motion:
+                    motion = cyc[(si + 1) % len(cyc)]
+        seg.motion = prev_motion = motion
+        if mt.get("flash", True):
+            if sh["b0"] == drop_beat and si > 0:
+                seg.flash, seg.shake = 0.85, 1.0
+            elif sh["role"] == "hook":
+                seg.flash = 0.35
+        seg.trans = bool(sh["b0"] % 4 == 0 and sh["b0"] > drop_beat and segs and segs[-1].out_len >= grid["beat"] * 1.9)
+        segs.append(seg)
+    D = segs[-1].out_end if segs else 0.0
+    plan = Plan(segments=segs, duration=D, speed=1.0)
+    plan.image_spans = [(c["start"], c["end"]) for c in analysis.get("clips") or [] if c.get("kind") == "image"]
+    plan.beats = [x for x in B if x < D]
+    plan.montage = {"tempo": round(grid["tempo"], 2), "beat": round(grid["beat"], 4), "beats_per_shot": bps,
+                    "drop": round(B[drop_beat], 3) if hook and drop_beat < len(B) else None,
+                    "hook": hook, "motion": bool(mt.get("motion", True)), "impact": bool(mt.get("impact", True)),
+                    "clips": [c["index"] for c in clips]}
+    return plan
+
+
+def _easeout(u: np.ndarray) -> np.ndarray:
+    u = np.clip(u, 0, 1)
+    return 1 - (1 - u) ** 2
+
+
+def montage_curves(plan: Plan, fps: int = WORK_FPS) -> dict[str, np.ndarray]:
+    """Per output frame: zoom, pan (-1..1 of the room to move), shake (fraction of the frame), flash."""
+    n = max(1, int(round(plan.duration * fps)))
+    t = np.arange(n) / fps
+    z = np.ones(n, np.float32)
+    px, py = np.zeros(n, np.float32), np.zeros(n, np.float32)
+    sx, sy, fl = np.zeros(n, np.float32), np.zeros(n, np.float32), np.zeros(n, np.float32)
+    info = plan.montage or {}
+    moving, impact = info.get("motion", True), info.get("impact", True)
+    beats = np.asarray(plan.beats or [], np.float32)
+    for si, s in enumerate(plan.segments):
+        k0, k1 = int(round(s.out_start * fps)), min(n, int(round(s.out_end * fps)))
+        if si == len(plan.segments) - 1:
+            k1 = n
+        if k1 <= k0:
+            continue
+        tt = t[k0:k1] - s.out_start
+        L = max(0.05, s.out_end - s.out_start)
+        u = tt / L
+        m = s.motion if moving else ""
+        if m == "push_in":
+            zz = 1.02 + 0.16 * _easeout(u)
+        elif m == "pull_out":
+            zz = 1.20 - 0.16 * _easeout(u)
+        elif m.startswith("pan_"):
+            zz = 1.10 + 0.04 * u
+            p = -0.6 + 1.2 * _ease(u)
+            if m == "pan_left":
+                px[k0:k1] = -p
+            elif m == "pan_right":
+                px[k0:k1] = p
+            elif m == "pan_up":
+                py[k0:k1] = -p
+            else:
+                py[k0:k1] = p
+        elif m == "punch":
+            zz = 1.06 + 0.05 * u + 0.24 * np.exp(-tt / 0.10)
+        elif m == "drift":
+            zz = 1.04 + 0.08 * u
+        else:
+            zz = np.ones_like(tt)
+        if impact and si > 0:
+            zz = zz * (1 + 0.07 * np.exp(-tt / 0.07))
+        if impact and L > 1.5 * info.get("beat", 0.5):  # a little bounce on every beat inside a long shot
+            for bt in beats[(beats > s.out_start + 0.05) & (beats < s.out_end - 0.05)]:
+                d = t[k0:k1] - bt
+                zz = zz * (1 + 0.03 * np.exp(-np.clip(d, 0, None) / 0.08) * (d >= 0))
+        z[k0:k1] = zz
+        if s.flash:
+            fl[k0:k1] = s.flash * np.exp(-tt / 0.08)
+        if s.shake:
+            amp = s.shake * 0.018 * np.exp(-tt / 0.14)
+            sx[k0:k1] = amp * np.sin(2 * np.pi * 11 * tt + si)
+            sy[k0:k1] = amp * np.cos(2 * np.pi * 9 * tt + 2 * si)
+    return {"zoom": z, "px": px, "py": py, "sx": sx, "sy": sy, "flash": fl}
+
+
 # ------------------------------------------------------------------ per-frame curves
 def _ease(x: np.ndarray) -> np.ndarray:
     x = np.clip(x, 0, 1)
@@ -478,6 +765,8 @@ def zoom_curve(edl: dict, plan: Plan, fps: int = WORK_FPS) -> np.ndarray:
         edl["zooms"]["cut_scale"], edl["zooms"]["emphasis_scale"] = cut_s, emph_s
         if not edl["zooms"].get("interrupts"):
             edl["zooms"]["interrupts"] = intr
+    if plan.montage:
+        return montage_curves(plan, fps)["zoom"]
     n = max(1, int(round(plan.duration * fps)))
     t = np.arange(n) / fps
     zc = np.ones(n, dtype=np.float32)

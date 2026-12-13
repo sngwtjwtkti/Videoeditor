@@ -82,10 +82,10 @@ def respond(message: str, edl: dict, analysis: dict, plan, at: float | None = No
         if re.search(r"\b(my|the uploaded|uploaded) (music|song|track|audio)\b", m):
             setp("music.enabled", True)
             setp("music.track", "custom", "your music")
-        for track in ("upbeat", "chill", "cinematic", "lofi", "lo-fi", "epic", "calm", "energetic", "hype", "moody"):
+        for track in ("upbeat", "chill", "cinematic", "lofi", "lo-fi", "epic", "calm", "energetic", "hype", "phonk", "trap", "house", "moody"):
             if track in m and re.search(r"music|track|song|beat|vibe", m):
                 t = {"lofi": "chill", "lo-fi": "chill", "calm": "chill", "epic": "cinematic", "moody": "cinematic",
-                     "energetic": "upbeat", "hype": "upbeat"}.get(track, track)
+                     "energetic": "upbeat", "hype": "hype", "phonk": "hype", "trap": "hype", "house": "upbeat"}.get(track, track)
                 setp("music.enabled", True)
                 setp("music.track", t, f"{t} music")
                 break
