@@ -100,6 +100,28 @@ def ingest_clip(src: str | Path, dst: str | Path, still_seconds: float = 4.0) ->
     return probe(dst)
 
 
+PROXY_SHORT_SIDE = 720
+
+
+def make_proxy(master: str | Path, dst: str | Path, short_side: int = PROXY_SHORT_SIDE) -> Path:
+    """A small working copy for draft previews: short side 720 px, same short keyframe interval,
+    so it seeks frame-exactly and decodes about 3x faster than a 1080p master. Audio is copied."""
+    master, dst = Path(master), Path(dst)
+    info = probe(master)
+    w, h = info.get("width") or 0, info.get("height") or 0
+    if min(w, h) <= short_side:  # already small: the master is its own proxy
+        shutil.copyfile(master, dst)
+        return dst
+    vf = (f"scale='if(gt(iw,ih),-2,{short_side})':'if(gt(iw,ih),{short_side},-2)':flags=bilinear,"
+          f"scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p")
+    tmp = dst.with_name(dst.stem + ".part" + dst.suffix)
+    run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(master), "-vf", vf, "-c:v", "libx264", "-preset", "veryfast",
+         "-crf", "20", "-g", str(WORK_FPS // 2), "-keyint_min", str(WORK_FPS // 2), "-sc_threshold", "0",
+         "-c:a", "copy", "-movflags", "+faststart", str(tmp)])
+    tmp.replace(dst)  # never leave a half-written proxy behind for another job to pick up
+    return dst
+
+
 def concat_clips(paths: list[Path], dst: Path) -> list[dict]:
     """Join working-format clips into one master source. Returns each clip's span."""
     if len(paths) == 1:

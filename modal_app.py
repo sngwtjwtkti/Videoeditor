@@ -4,7 +4,8 @@
 
 - web          FastAPI server (UI + API). Light, scales to zero when nobody's using it.
 - prepare_job  ingest + transcribe + find faces, then render the first edit.
-- render_job   render one version (every chat edit).
+- render_job   render one version (every chat edit): a quick draft first, then the full render,
+               which is dropped if a newer edit arrives meanwhile.
 - Files live on the persistent Volume "cutroom-data"; rows live in Supabase.
 - Keys come from the Modal Secret "Videoeditor" (SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY,
   optional ANTHROPIC_API_KEY).
@@ -77,7 +78,9 @@ def prepare_job(pid: str):
         jobs.run_render(store, pid, vid)
 
 
-@app.function(**JOB)
+# Stays warm for 2 minutes after a render, so the next chat edit's draft skips the cold start
+# (an idle warm container costs well under a cent per window).
+@app.function(**JOB, scaledown_window=2 * 60)
 def render_job(pid: str, vid: str):
     _wire_volume()
     from server import jobs

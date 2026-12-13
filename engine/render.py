@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import threading
 from pathlib import Path
 from typing import Callable
 
@@ -148,7 +149,8 @@ def video_frames(master: Path, plan: Plan, edl: dict, analysis: dict, W: int, H:
     dip_color = 255 if kind == "dip_white" else 0
 
     bg = edl.get("background") or {}
-    segmenter = fx.Segmenter() if bg.get("mode") in ("blur", "color") else None
+    # background segmentation is the slowest effect: drafts leave it to the full render
+    segmenter = fx.Segmenter() if bg.get("mode") in ("blur", "color") and not extras.get("draft") else None
     blur_faces = (edl.get("privacy") or {}).get("blur_faces")
     chroma = edl.get("chroma") or {}
     pb = edl.get("progress_bar") or {}
@@ -299,7 +301,7 @@ def sfx_events(plan: Plan, edl: dict, emojis: list[dict]) -> list[tuple[float, s
 
 
 def render_audio(master: Path, plan: Plan, edl: dict, workdir: Path, music_path: Path | None,
-                 emojis: list[dict] | None = None, music_info: dict | None = None) -> Path:
+                 emojis: list[dict] | None = None, music_info: dict | None = None, draft: bool = False) -> Path:
     D = plan.duration
     parts, labels = [], []
     L = float(edl["cuts"].get("jcut") or 0.0)
@@ -403,6 +405,11 @@ def render_audio(master: Path, plan: Plan, edl: dict, workdir: Path, music_path:
         pre.replace(out)
         return out
     target = au["target_lufs"] or PLATFORMS[edl["format"]["platform"]]["lufs"]
+    if draft:  # one pass is close enough for a preview; the HD render measures first
+        run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(pre), "-af",
+             f"loudnorm=I={target}:TP=-1.5:LRA=11,aresample={WORK_AUDIO_RATE}", "-c:a", "pcm_s16le", str(out)])
+        pre.unlink(missing_ok=True)
+        return out
     p = subprocess.run(["ffmpeg", "-hide_banner", "-i", str(pre), "-af",
                         f"loudnorm=I={target}:TP=-1.5:LRA=11:print_format=json", "-f", "null", "-"],
                        capture_output=True, text=True)
@@ -447,6 +454,9 @@ def stabilized(master: Path, workdir: Path) -> Path:
     return out
 
 
+DRAFT_SHORT_SIDE = 540  # draft previews: 540x960 for vertical, 960x540 for landscape
+
+
 def output_size(edl: dict) -> tuple[int, int]:
     preset = PLATFORMS[edl["format"]["platform"]]
     W, H = preset["width"], preset["height"]
@@ -455,14 +465,17 @@ def output_size(edl: dict) -> tuple[int, int]:
         f = RESOLUTIONS[res] / min(W, H)
         W, H = int(round(W * f / 2) * 2), int(round(H * f / 2) * 2)
     if edl["export"]["quality"] == "draft":
-        W, H = W // 2 // 2 * 2, H // 2 // 2 * 2
+        f = min(1.0, DRAFT_SHORT_SIDE / min(W, H))
+        W, H = int(W * f) // 2 * 2, int(H * f) // 2 * 2
     return W, H
 
 
 # ------------------------------------------------------------------ main
 def render(master: Path, plan: Plan, edl: dict, analysis: dict, out_path: Path, workdir: Path,
            logo_path: Path | None = None, progress: Progress | None = None,
-           overlay_paths: dict[str, str] | None = None) -> dict:
+           overlay_paths: dict[str, str] | None = None, draft: bool = False) -> dict:
+    """draft=True: a quick preview. Same edit, smaller frame, fastest encode, one-pass loudness,
+    and the two slow extras (stabilization, background segmentation) left for the full render."""
     workdir.mkdir(parents=True, exist_ok=True)
     W, H = output_size(edl)
 
@@ -481,9 +494,19 @@ def render(master: Path, plan: Plan, edl: dict, analysis: dict, out_path: Path, 
     emojis = []
     if (edl.get("emojis") or {}).get("enabled"):
         emojis = fx.pick_emojis(plan.words, (edl["emojis"].get("words") or None))
-    audio = render_audio(master, plan, edl, workdir, music, emojis, music_info)
+    # Audio renders in a background thread while the frames are drawn and encoded; the two are
+    # joined at the end with a quick copy. Its FFmpeg work runs outside Python, so they overlap well.
+    audio_box: dict = {}
 
-    video_src = stabilized(master, workdir) if edl.get("stabilize") else master
+    def _audio():
+        try:
+            audio_box["path"] = render_audio(master, plan, edl, workdir, music, emojis, music_info, draft)
+        except BaseException as ex:  # re-raised on the main thread below
+            audio_box["error"] = ex
+    audio_thread = threading.Thread(target=_audio, name="cutroom-audio", daemon=True)
+    audio_thread.start()
+
+    video_src = stabilized(master, workdir) if edl.get("stabilize") and not draft else master
     overlay_images = {}
     for aid, pth in (overlay_paths or {}).items():
         img = cv2.imread(str(pth), cv2.IMREAD_UNCHANGED)
@@ -525,32 +548,45 @@ def render(master: Path, plan: Plan, edl: dict, analysis: dict, out_path: Path, 
     if tr["fade_out"]:
         fades.append(f"fade=t=out:st={max(0, D - 0.45):.3f}:d={min(0.45, D / 4):.3f}")
 
-    inputs = ["-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{W}x{H}", "-r", str(WORK_FPS), "-i", "pipe:0",
-              "-i", str(audio)]
+    inputs = ["-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{W}x{H}", "-r", str(WORK_FPS), "-i", "pipe:0"]
     use_logo = edl["logo"]["enabled"] and logo_path and Path(logo_path).exists()
     if use_logo:
         inputs += ["-i", str(logo_path)]
-        prep, ov = _logo_filter(edl, W, H, 2)
+        prep, ov = _logo_filter(edl, W, H, 1)
         base = "[0:v]" + (",".join(vf) if vf else "null") + "[v1]"
         graph = f"{base};{prep};[v1][lg]{ov}" + ("," + ",".join(fades) if fades else "") + ",format=yuv420p[vout]"
     else:
         graph = "[0:v]" + ",".join(vf + fades + ["format=yuv420p"]) + "[vout]"
     crf, xpreset = ("20", "veryfast") if edl["export"]["quality"] == "high" else ("27", "ultrafast")
-    cmd = ["ffmpeg", "-y", "-loglevel", "error", *inputs, "-filter_complex", graph, "-map", "[vout]", "-map", "1:a",
+    video_only = workdir / "video_only.mp4"
+    cmd = ["ffmpeg", "-y", "-loglevel", "error", *inputs, "-filter_complex", graph, "-map", "[vout]", "-an",
            "-c:v", "libx264", "-preset", xpreset, "-crf", crf, "-profile:v", "high", "-pix_fmt", "yuv420p",
            "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
-           "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-t", f"{D:.3f}", str(out_path)]
+           "-t", f"{D:.3f}", str(video_only)]
     enc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE, cwd=str(workdir))
     try:
-        for frame in video_frames(video_src, plan, edl, analysis, W, H, progress,
-                                  {"emojis": emojis, "overlay_images": overlay_images}):
-            enc.stdin.write(np.ascontiguousarray(frame).tobytes())
-        enc.stdin.close()
-    except BrokenPipeError:
-        pass
+        try:
+            for frame in video_frames(video_src, plan, edl, analysis, W, H, progress,
+                                      {"emojis": emojis, "overlay_images": overlay_images, "draft": draft}):
+                enc.stdin.write(np.ascontiguousarray(frame).tobytes())
+            enc.stdin.close()
+        except BrokenPipeError:
+            pass
+    except BaseException:
+        enc.kill()  # stopped early (e.g. a newer edit replaced this one): don't leave FFmpeg running
+        enc.wait()
+        raise
     err = enc.stderr.read().decode(errors="replace")
     if enc.wait() != 0:
+        audio_thread.join()
         raise MediaError(f"encode failed: {err[-1500:]}")
+    audio_thread.join()
+    if "error" in audio_box:
+        raise audio_box["error"]
+    audio = audio_box["path"]
+    run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(video_only), "-i", str(audio), "-map", "0:v", "-map", "1:a",
+         "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-t", f"{D:.3f}", str(out_path)])
+    video_only.unlink(missing_ok=True)
 
     stem = out_path.with_suffix("")
     if plan.words:

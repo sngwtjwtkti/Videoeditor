@@ -108,6 +108,10 @@ def _version_out(pid: str, v: dict) -> dict:
                                  "duration", "created_at", "edl")}
     for k in ("video_path", "poster_path", "srt_path", "vtt_path"):
         out[k.replace("_path", "_url")] = store.file_url(pid, v.get(k)) if v.get("status") == "done" else None
+    # quick preview: shown while the full render runs (status "draft"), and kept when a newer edit
+    # made the full render unnecessary (status "superseded")
+    for k in ("draft_video_path", "draft_poster_path"):
+        out[k.replace("_path", "_url")] = store.file_url(pid, v.get(k))
     out["label"] = v.get("label")
     out["share_url"] = f"/s/{v['share_token']}" if v.get("share_token") else None
     out["exports"] = {k: dict(x, url=store.file_url(pid, x.get("path")) if x.get("path") else None)
