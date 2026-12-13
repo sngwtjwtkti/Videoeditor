@@ -207,6 +207,14 @@ class LocalStore:
     def kv_get(self, table: str, name: str) -> dict | None:
         return next((r for r in self.kv_all(table) if r["name"].lower() == name.lower()), None)
 
+    def set_export(self, pid: str, vid: str, key: str, value: dict) -> None:
+        """One export's status, without touching the others (exports run in parallel)."""
+        with self._lock:
+            db = self._read(pid)
+            v = next(v for v in db["versions"] if v["id"] == vid)
+            v.setdefault("exports", {})[key] = value
+            self._write(pid, db)
+
     def find_version_by_share(self, token: str) -> tuple[str, dict] | None:
         for d in (self.root / "projects").iterdir():
             try:
@@ -334,6 +342,10 @@ class SupabaseStore(LocalStore):
     def kv_get(self, table: str, name: str) -> dict | None:
         rows = self._get(table, name=f"ilike.{name}")
         return rows[0] if rows else None
+
+    def set_export(self, pid: str, vid: str, key: str, value: dict) -> None:
+        r = self.http.post("/rpc/cutroom_set_export", json={"p_version": vid, "p_key": key, "p_value": value})
+        r.raise_for_status()
 
     def find_version_by_share(self, token: str) -> tuple[str, dict] | None:
         rows = self._get("versions", share_token=f"eq.{token}")

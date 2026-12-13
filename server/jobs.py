@@ -137,9 +137,7 @@ def run_export(store, pid: str, vid: str, kind: str, platform: str | None = None
     refresh_files()
     v = st.get_version(pid, vid)
     key = f"{kind}:{platform}" if platform else kind
-    ex = dict(v.get("exports") or {})
-    ex[key] = {"status": "working"}
-    st.update_version(pid, vid, exports=ex)
+    st.set_export(pid, vid, key, {"status": "working"})
     d = engine_dir(st, pid)
     renders = d / "renders"
     main_mp4 = renders / f"v{v['number']}.mp4"
@@ -173,14 +171,11 @@ def run_export(store, pid: str, vid: str, kind: str, platform: str | None = None
         else:
             raise ValueError(f"unknown export {kind}")
         files_written()
-        ex = dict(st.get_version(pid, vid).get("exports") or {})
-        ex[key] = {"status": "done", "path": str(out.relative_to(st.project_dir(pid)))}
-        st.update_version(pid, vid, exports=ex)
-        return ex[key]
+        done = {"status": "done", "path": str(out.relative_to(st.project_dir(pid)))}
+        st.set_export(pid, vid, key, done)
+        return done
     except Exception as e2:
-        ex = dict(st.get_version(pid, vid).get("exports") or {})
-        ex[key] = {"status": "error", "error": str(e2)[:300]}
-        st.update_version(pid, vid, exports=ex)
+        st.set_export(pid, vid, key, {"status": "error", "error": str(e2)[:300]})
         raise
 
 
