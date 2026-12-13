@@ -23,7 +23,7 @@ from . import fx
 from .config import FONTS_DIR, PLATFORMS, RESOLUTIONS, WORK_AUDIO_RATE, WORK_FPS
 from .media import MediaError, probe, run
 from .music import ensure_track
-from .planner import Plan, face_curve, src_time_curve, zoom_curve
+from .planner import Plan, face_curve, montage_curves, src_time_curve, zoom_curve
 
 Progress = Callable[[str, float], None]
 
@@ -119,6 +119,17 @@ def _face_boxes_at(analysis: dict, t: float) -> list:
     return near["boxes"] if abs(near["t"] - t) < 0.6 else []
 
 
+def _detect_box(frame: np.ndarray) -> list[float]:
+    """Where the picture is inside black padding (older projects were padded with black)."""
+    h, w = frame.shape[:2]
+    lum = frame.max(axis=2)
+    rows = np.where(lum.max(axis=1) > 24)[0]
+    cols = np.where(lum.max(axis=0) > 24)[0]
+    if rows.size < h * 0.1 or cols.size < w * 0.1:
+        return [0.0, 0.0, 1.0, 1.0]
+    return [cols[0] / w, rows[0] / h, (cols[-1] + 1) / w, (rows[-1] + 1) / h]
+
+
 def video_frames(master: Path, plan: Plan, edl: dict, analysis: dict, W: int, H: int,
                  progress: Progress | None = None, extras: dict | None = None):
     extras = extras or {}
@@ -129,6 +140,7 @@ def video_frames(master: Path, plan: Plan, edl: dict, analysis: dict, W: int, H:
     zoom = zoom_curve(edl, plan, fps)
     fx_, fy_ = face_curve(analysis, plan, fps)
     src_t, _ = src_time_curve(plan, fps)
+    mont = montage_curves(plan, fps) if plan.montage else None
     has_face = bool(analysis.get("faces"))
     reframe = edl["reframe"]["enabled"] and edl["reframe"]["mode"] == "face" and has_face
     lut = color_lut(analysis.get("color") or {}, edl["color"])
@@ -166,12 +178,19 @@ def video_frames(master: Path, plan: Plan, edl: dict, analysis: dict, W: int, H:
             overlays.append((o, min(plan.duration, o + ov["duration"]), ov, img))
 
     prev_last = None
+    white = None
     try:
         for si, seg in enumerate(plan.segments):
             k0 = int(round(seg.out_start * fps))
             k1 = min(n, int(round(seg.out_end * fps))) if si < len(plan.segments) - 1 else n
             if k1 <= k0:
                 continue
+            box = seg.box
+            # montages only transition on bar lines, and briefly (a shot can be half a second)
+            nxt = plan.segments[si + 1] if si + 1 < len(plan.segments) else None
+            trans_in = not plan.montage or seg.trans
+            trans_out = not plan.montage or (nxt is not None and nxt.trans)
+            mm = min(m, max(1, int(0.22 * fps)), max(1, (k1 - k0) // 3)) if plan.montage else m
             if seg.kind == "freeze":
                 reader = _SegmentReader(master, seg.src_start, 0.1, SW, SH)
                 frames = [reader.get(0).copy()]
@@ -195,7 +214,20 @@ def video_frames(master: Path, plan: Plan, edl: dict, analysis: dict, W: int, H:
                         fx.blur_boxes(src, _face_boxes_at(analysis, float(src_t[k])))
                     z = float(zoom[k]) * rot_zoom
                     ww, wh = bw / z, bh / z
-                    if reframe:
+                    if mont is not None:
+                        # cover the shot's own picture (never the fill around it), then move inside it
+                        if box is None:
+                            box = _detect_box(src)
+                        x0, y0, x1, y1 = box[0] * SW, box[1] * SH, box[2] * SW, box[3] * SH
+                        cw, ch = max(8.0, x1 - x0), max(8.0, y1 - y0)
+                        shake = abs(float(mont["sx"][k])) + abs(float(mont["sy"][k]))
+                        z = max(1.0, bw / cw, bh / ch) * z * (1 + 2 * shake)
+                        ww, wh = bw / z, bh / z
+                        cx = (x0 + x1) / 2 + float(mont["px"][k]) * max(0.0, (cw - ww) / 2)
+                        cy = (y0 + y1) / 2 + float(mont["py"][k]) * max(0.0, (ch - wh) / 2)
+                        cx = min(max(cx, x0 + ww / 2), x1 - ww / 2)
+                        cy = min(max(cy, y0 + wh / 2), y1 - wh / 2)
+                    elif reframe:
                         cx = fx_[k] * SW
                         cy = fy_[k] * SH + 0.10 * wh  # face sits ~40% from the top: natural headroom
                     elif has_face and z > 1.001:
@@ -208,6 +240,9 @@ def video_frames(master: Path, plan: Plan, edl: dict, analysis: dict, W: int, H:
                     cy = min(max(cy, wh / 2), SH - wh / 2)
                     s = W / ww
                     M = np.array([[s, 0, W / 2 - s * cx], [0, s, H / 2 - s * cy]], np.float64)
+                    if mont is not None:
+                        M[0, 2] += float(mont["sx"][k]) * W
+                        M[1, 2] += float(mont["sy"][k]) * H
                     if abs(rot) > 1e-3:
                         R = np.vstack([cv2.getRotationMatrix2D((cx, cy), -rot, 1.0), [0, 0, 1]])
                         M = M @ R
@@ -221,17 +256,23 @@ def video_frames(master: Path, plan: Plan, edl: dict, analysis: dict, W: int, H:
                             a <= src_t[k] <= b for a, b in plan.image_spans):
                         # only shots with a person: photos and empty b-roll keep their own background
                         out = fx.apply_background(out, segmenter.mask(out), bg["mode"], bg.get("color"), bg.get("blur", 31))
+                    if mont is not None and mont["flash"][k] > 0.01:
+                        if white is None:
+                            white = np.full_like(out, 255)
+                        f = float(min(1.0, mont["flash"][k]))
+                        out = cv2.addWeighted(out, 1 - f, white, f, 0)
                     # transitions at jump cuts
-                    if si > 0 and prev_last is not None and k - k0 < m and kind not in ("cut", "dip_black", "dip_white"):
-                        p = (k - k0 + 1) / (m + 1)
+                    if si > 0 and prev_last is not None and trans_in and k - k0 < mm and \
+                            kind not in ("cut", "dip_black", "dip_white"):
+                        p = (k - k0 + 1) / (mm + 1)
                         out = cv2.addWeighted(prev_last, 1 - p, out, p, 0) if kind == "crossfade" else \
                             fx.transition(kind, prev_last, out, p)
                     elif kind in ("dip_black", "dip_white"):
-                        half = max(1, m // 2)
+                        half = max(1, mm // 2)
                         f = 0.0
-                        if si > 0 and k - k0 < half:
+                        if si > 0 and trans_in and k - k0 < half:
                             f = 1 - (k - k0 + 1) / (half + 1)
-                        if si < len(plan.segments) - 1 and k1 - k <= half:
+                        if si < len(plan.segments) - 1 and trans_out and k1 - k <= half:
                             f = max(f, 1 - (k1 - k) / (half + 1))
                         if f > 0:
                             out = cv2.addWeighted(out, 1 - f, np.full_like(out, dip_color), f, 0)
@@ -281,9 +322,10 @@ def sfx_events(plan: Plan, edl: dict, emojis: list[dict]) -> list[tuple[float, s
     kind = edl["transitions"]["between_cuts"]
     if kind in ("zoom", "whip", "slide", "spin", "glitch"):
         for s in plan.segments[1:]:
-            ev.append((max(0.0, s.out_start - 0.18), "whoosh", 0.5))
+            if not plan.montage or s.trans:
+                ev.append((max(0.0, s.out_start - 0.18), "whoosh", 0.5))
     for s in plan.segments:
-        if s.kind == "freeze":
+        if s.kind == "freeze" and not plan.montage:
             ev.append((s.out_start, "impact", 0.5))
     for e in emojis:
         ev.append((e["t"], "pop", 0.45))
@@ -375,7 +417,7 @@ def render_audio(master: Path, plan: Plan, edl: dict, workdir: Path, music_path:
             src = f"[{idx}:a]aresample={WORK_AUDIO_RATE}"
         idx += 1
         graph += (f";{src},atrim=0:{D:.3f},asetpts=PTS-STARTPTS,aformat=channel_layouts=stereo,"
-                  f"volume={mus['volume']:.3f},afade=t=in:d={min(mus['fade_in'], D / 2):.3f},"
+                  f"volume={mus['volume']:.3f},afade=t=in:d={min(mus['fade_in'], D / 2, 0.03 if plan.montage else 99):.3f},"
                   f"afade=t=out:st={max(0, D - fo):.3f}:d={fo:.3f}[mus]")
         if mus["duck"]:
             graph += (";[voice]asplit=2[v1][vsc];[mus][vsc]sidechaincompress=threshold=0.02:ratio=8:"

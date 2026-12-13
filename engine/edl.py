@@ -52,6 +52,19 @@ DEFAULT_EDL: dict[str, Any] = {
     "lower_third": {"enabled": False, "name": "", "subtitle": "", "at": 0.8, "duration": 4.0},
     "cta": {"enabled": False, "text": "Follow for more", "duration": 2.6},
     "speed": 1.0,
+    # Montage: photos and footage without talking are cut to the music's beat instead of being
+    # kept whole. auto = on when nobody talks (photos, b-roll); on / off force it.
+    "montage": {
+        "mode": "auto",               # auto | on | off
+        "beats_per_shot": 0,          # 1 | 2 | 4; 0 = from the pace (hyper 1, fast/normal 2, calm 4)
+        "hook": True,                 # tease the best shots, one per beat, over the build-up
+        "order": None,                # clip indexes in the order to show them; None = upload order
+        "hook_clips": None,           # clip indexes to flash in the hook; None = picked automatically
+        "target_duration": None,      # seconds; None = every clip once, ending on a bar line
+        "motion": True,               # push-ins, pull-outs and pans on every shot
+        "impact": True,               # punch-zoom on each cut and a bounce on the beat
+        "flash": True,                # white flash and shake on the drop
+    },
     "reframe": {"enabled": True, "mode": "face"},   # face | center
     "zooms": {
         "enabled": True,
@@ -257,6 +270,20 @@ def normalize(edl: dict | None) -> dict:
     ch["replace"] = ch.get("replace") if ch.get("replace") in ("blur", "color") else "blur"
     e["stabilize"] = bool(e.get("stabilize"))
     e["rotate"] = _clamp(e.get("rotate"), -20, 20, 0.0)
+    mt = e["montage"]
+    mode = {True: "on", False: "off"}.get(mt.get("mode"), mt.get("mode")) if isinstance(mt.get("mode"), bool) else mt.get("mode")
+    mt["mode"] = mode if mode in ("auto", "on", "off") else "auto"
+    try:
+        bps = int(mt.get("beats_per_shot") or 0)
+    except (TypeError, ValueError):
+        bps = 0
+    mt["beats_per_shot"] = bps if bps in (0, 1, 2, 4, 8) else 0
+    for k in ("hook", "motion", "impact", "flash"):
+        mt[k] = bool(mt.get(k))
+    for k in ("order", "hook_clips"):
+        v = mt.get(k)
+        mt[k] = [int(x) for x in v if str(x).lstrip("-").isdigit()][:200] if isinstance(v, list) else None
+    mt["target_duration"] = None if not mt.get("target_duration") else _clamp(mt["target_duration"], 3, 600, None)
     pb = e["progress_bar"]
     pb["enabled"] = bool(pb.get("enabled"))
     pb["position"] = pb.get("position") if pb.get("position") in ("top", "bottom") else "top"

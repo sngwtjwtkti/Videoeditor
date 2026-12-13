@@ -35,7 +35,12 @@ Allowed values:
 - format.platform: {list(PLATFORMS)}
 - captions.style: {list(CAPTION_STYLES)}; captions.position: lower|middle|upper;
   captions.overrides keys: color, highlight_color, stroke_color, size (fraction, default ~0.05), uppercase, words_per_group, font
-- music.track: {[t['id'] for t in list_tracks()]}; music.volume 0-1 (default 0.22)
+- music.track: {[t['id'] for t in list_tracks()]} (upbeat=house 124bpm, hype=phonk 140bpm, chill=lo-fi 84bpm,
+  cinematic=epic 92bpm); music.volume 0-1 (default 0.22)
+- montage (beat-cut edit for photos/b-roll/no-speech footage): mode auto|on|off (auto = on when there is no speech),
+  beats_per_shot 0(auto from pace)|1|2|4|8, hook bool (1-beat teaser of later shots before the drop),
+  order [clip index, ...] (shot order; strongest first), hook_clips [clip index, ...], target_duration seconds or null,
+  motion bool (camera moves), impact bool (flash+shake on the drop), flash bool
 - transitions.between_cuts: {TRANSITIONS}
 - speed 0.5-2.0; cuts.target_duration seconds or null; cuts.min_silence 0.15-5; cuts.padding 0-0.6
 - color: brightness -0.5..0.5, contrast 0.5..2, saturation 0..3, warmth -1..1, auto true/false
@@ -89,6 +94,12 @@ creator says anything. Watch the transcript like a viewer with a 2-second attent
    book coffee world home sparkles speech lock key tools scissors.
 6. A title card only if the opening doesn't already state the topic (3-5 punchy words). An end card (cta) only if
    the speaker doesn't already end with a call to action.
+7. NO SPEECH (photos, b-roll, silent clips): this is a beat-cut montage, not a slideshow. Keep montage.mode auto
+   (or on), pick music.track for the vibe (hype or upbeat for viral/energetic, chill for cozy, cinematic for travel/
+   epic) and cuts.pace (hyper = a cut every beat, fast = every 2 beats, calm = every bar). Set montage.order with the
+   most striking clip first (it lands on the drop) and the best closer last; set montage.hook_clips to 2-4 clips for
+   the teaser. Add a title of 2-5 specific words that makes people stay (never "Wait for it" or other cliches) and
+   usually no cta. Leave transitions as "cut", captions off, music.volume at default.
 Keep it tasteful: fewer, better effects. In `reply`, tell the creator in 1-2 sentences what you did and why."""
 
 
@@ -117,7 +128,10 @@ def _state_block(edl: dict, plan) -> str:
     for w in plan.words:
         starts.setdefault(w.get("sentence"), w["out_start"])
     lean = {k: v for k, v in edl.items() if k != "version"}
-    return (f"CURRENT EDIT: {plan.duration:.1f}s long, {len(plan.segments)} segments. "
+    mont = getattr(plan, "montage", None)
+    mline = (f"This edit is a beat-cut montage at {mont['tempo']:.0f} bpm, {mont['beats_per_shot']} beat(s) per shot, "
+             f"clip order {mont.get('clips')}.\n") if mont else ""
+    return mline + (f"CURRENT EDIT: {plan.duration:.1f}s long, {len(plan.segments)} segments. "
             f"Dropped sentences: {plan.dropped_sentences or 'none'}. Hook sentence moved first: {plan.hook_sentence}.\n"
             f"Sentence start times in the edited video (output seconds): "
             + ", ".join(f"S{k}@{v:.1f}" for k, v in sorted(starts.items(), key=lambda x: x[1]) if k is not None)
