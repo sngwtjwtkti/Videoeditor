@@ -6,7 +6,7 @@
 - prepare_job  ingest + transcribe + find faces, then render the first edit.
 - render_job   render one version (every chat edit).
 - Files live on the persistent Volume "cutroom-data"; rows live in Supabase.
-- Keys come from the Modal Secret "cutroom" (SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY,
+- Keys come from the Modal Secret "Videoeditor" (SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY,
   optional ANTHROPIC_API_KEY).
 """
 from __future__ import annotations
@@ -48,7 +48,7 @@ image = (
 
 app = modal.App(APP_NAME, image=image)
 volume = modal.Volume.from_name("cutroom-data", create_if_missing=True)
-secrets = [modal.Secret.from_name("cutroom")]
+secrets = [modal.Secret.from_name("Videoeditor")]  # Modal Secret holding SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY (+ optional ANTHROPIC_API_KEY)
 
 # Guard rails so a bug or a stranger can never burn through the credits.
 JOB = dict(volumes={DATA: volume}, secrets=secrets, cpu=2.0, memory=4096, timeout=30 * 60, max_containers=3,
