@@ -152,7 +152,7 @@ def test_claude_brain_with_fake_client(analysis, monkeypatch):
              history=[{"role": "assistant", "content": "hi"}, {"role": "user", "content": "x"}])
     assert r["brain"] == "claude" and r["edl"]["captions"]["style"] == "karaoke"
     assert 1 in r["edl"]["cuts"]["drop_sentences"] and r["usage"]["input_tokens"] == 1234
-    assert captured["tool_choice"]["name"] == "edit_video"
+    assert captured["tool_choice"]["type"] == "auto"
     msgs = captured["messages"]
     assert len(msgs) == 1 and msgs[0]["role"] == "user"
     blocks = msgs[0]["content"]
