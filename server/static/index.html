@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cutroom (ugly V1)</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; background: #f2f2f2; color: #111; }
+  header { background: #111; color: #fff; padding: 8px 14px; display: flex; gap: 14px; align-items: center; }
+  header b { font-size: 18px; }
+  header small { color: #aaa; }
+  main { display: grid; grid-template-columns: 240px 1fr 380px; gap: 10px; padding: 10px; }
+  section { background: #fff; border: 1px solid #ccc; padding: 10px; }
+  h3 { margin: 0 0 8px; font-size: 14px; text-transform: uppercase; color: #555; }
+  #projects div { padding: 6px; border-bottom: 1px solid #eee; cursor: pointer; }
+  #projects div.on { background: #ffe600; }
+  video { width: 100%; max-height: 70vh; background: #000; }
+  #status { font-size: 13px; margin: 6px 0; }
+  .bar { height: 8px; background: #ddd; } .bar > i { display: block; height: 100%; background: #0a7; width: 0; }
+  #log { height: 46vh; overflow: auto; border: 1px solid #ddd; padding: 6px; background: #fafafa; }
+  .m { margin: 6px 0; padding: 6px 8px; border-radius: 6px; white-space: pre-wrap; font-size: 14px; }
+  .user { background: #dbeafe; margin-left: 30px; } .assistant { background: #eee; margin-right: 30px; }
+  .sum { font-size: 12px; color: #555; margin-top: 4px; }
+  #chatform { display: flex; gap: 6px; margin-top: 8px; } #chatform input { flex: 1; padding: 8px; }
+  button { padding: 7px 10px; cursor: pointer; }
+  #versions div { font-size: 13px; padding: 4px 0; border-bottom: 1px solid #eee; }
+  #versions div.cur { font-weight: bold; }
+  #transcript { font-size: 14px; line-height: 1.7; max-height: 26vh; overflow: auto; }
+  #transcript s { color: #b00; } #transcript .drop { color: #999; }
+  .chips button { font-size: 12px; padding: 4px 7px; margin: 2px; }
+  textarea { width: 100%; height: 220px; font-family: monospace; font-size: 11px; }
+  .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 13px; }
+</style>
+</head>
+<body>
+<header><b>CUTROOM</b><small>ugly V1: upload → type → watch</small><span id="meta" style="margin-left:auto;font-size:12px"></span></header>
+<main>
+  <section>
+    <h3>New video</h3>
+    <form id="up">
+      <input type="file" name="files" multiple accept="video/*,image/*" required><br><br>
+      <input name="title" placeholder="title (optional)" style="width:95%"><br><br>
+      <button>Upload &amp; auto-edit</button>
+    </form>
+    <div id="upmsg" style="font-size:12px"></div>
+    <h3 style="margin-top:16px">Projects</h3>
+    <div id="projects"></div>
+  </section>
+
+  <section>
+    <h3 id="ptitle">Pick or upload a video</h3>
+    <video id="player" controls playsinline></video>
+    <div id="status"></div>
+    <div class="bar"><i id="prog"></i></div>
+    <div class="row" id="downloads" style="margin-top:6px"></div>
+    <h3 style="margin-top:12px">Transcript <small style="text-transform:none;color:#888">(red = cut, grey = dropped sentence)</small></h3>
+    <div id="transcript"></div>
+    <details style="margin-top:10px"><summary>Logo &amp; music uploads</summary>
+      <div class="row" style="margin-top:6px">Logo: <input type="file" id="logo" accept="image/*"> <button onclick="upAsset('logo')">upload</button></div>
+      <div class="row">Music: <input type="file" id="music" accept="audio/*"> <button onclick="upAsset('music')">upload</button>
+        <small>(then say "use my music")</small></div>
+    </details>
+    <details style="margin-top:6px"><summary>Advanced: edit the recipe (EDL) by hand</summary>
+      <textarea id="edl"></textarea><button onclick="saveEdl()">Render this recipe</button>
+    </details>
+  </section>
+
+  <section>
+    <h3>Chat <small id="brain" style="text-transform:none;color:#888"></small></h3>
+    <div id="log"></div>
+    <div class="chips">
+      <button>make it 30 seconds</button><button>karaoke captions</button><button>bold captions</button>
+      <button>chill music</button><button>no music</button><button>more zooms</button><button>tighter cuts</button>
+      <button>warmer</button><button>make it square</button><button>youtube</button><button>smooth transitions</button><button>undo</button>
+    </div>
+    <form id="chatform"><input id="msg" placeholder="Type what you want…" autocomplete="off"><button>Send</button></form>
+    <h3 style="margin-top:12px">Versions</h3>
+    <div id="versions"></div>
+  </section>
+</main>
+<script>
+let PID = null, DATA = null, shownVideo = null, poll = null;
+const $ = s => document.querySelector(s);
+const api = async (url, opts={}) => {
+  const r = await fetch(url, opts);
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.detail || r.statusText);
+  return j;
+};
+
+async function loadMeta() {
+  const m = await api('/api/meta');
+  $('#meta').textContent = `brain: ${m.brain} · storage: ${m.store}`;
+  $('#brain').textContent = m.brain === 'claude' ? '(Claude)' : '(free local brain)';
+}
+async function loadProjects() {
+  const ps = await api('/api/projects');
+  $('#projects').innerHTML = ps.map(p => `<div data-id="${p.id}" class="${p.id===PID?'on':''}">${esc(p.title)}<br><small>${p.status}${p.duration? ' · '+p.duration.toFixed(0)+'s raw':''}</small></div>`).join('') || '<small>none yet</small>';
+  document.querySelectorAll('#projects div[data-id]').forEach(d => d.onclick = () => open(d.dataset.id));
+}
+function esc(s){ return String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+
+async function open(id) {
+  PID = id; shownVideo = null; loadProjects(); await refresh(); loadTranscript();
+  clearInterval(poll); poll = setInterval(refresh, 1500);
+}
+async function refresh() {
+  if (!PID) return;
+  DATA = await api(`/api/projects/${PID}`);
+  const p = DATA.project, vs = DATA.versions;
+  $('#ptitle').textContent = p.title;
+  const cur = vs.find(v => v.id === p.current_version_id) || vs[vs.length-1];
+  let st = '', pr = 0;
+  if (p.status !== 'ready') { st = p.status === 'error' ? 'Error: ' + p.error : `Processing (transcribing, finding faces)…`; pr = p.progress; }
+  else if (cur) {
+    st = cur.status === 'done' ? `Version ${cur.number} · ${cur.duration?.toFixed(1)}s` :
+         cur.status === 'error' ? 'Render error: ' + cur.error : `Rendering version ${cur.number}…`;
+    pr = cur.progress;
+    // keep showing the newest finished render while the next one is being made
+    const ready = cur.status === 'done' ? cur : vs.slice().reverse().find(v => v.status === 'done');
+    if (ready && ready.video_url && shownVideo !== ready.id && (cur.status === 'done' || !$('#player').src)) {
+      shownVideo = ready.id; $('#player').src = ready.video_url; loadTranscript();
+      $('#edl').value = JSON.stringify(cur.edl, null, 1);
+    }
+    if (!$('#edl').value) $('#edl').value = JSON.stringify(cur.edl, null, 1);
+    $('#downloads').innerHTML = cur.status === 'done' ?
+      `<a href="${cur.video_url}" download>⬇ MP4</a> <a href="${cur.srt_url||'#'}" download>⬇ SRT</a> <a href="${cur.vtt_url||'#'}" download>⬇ VTT</a>` : '';
+  }
+  $('#status').textContent = st;
+  $('#prog').style.width = Math.round((pr||0)*100) + '%';
+  renderLog(); renderVersions(cur);
+}
+function renderLog() {
+  const log = $('#log'), atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+  const vById = Object.fromEntries(DATA.versions.map(v => [v.id, v]));
+  log.innerHTML = DATA.messages.map(m => {
+    const v = m.version_id && vById[m.version_id];
+    const sum = (m.role === 'assistant' && v && v.summary && v.created_by === 'chat') ? `<div class="sum">→ v${v.number}: ${esc(v.summary)}</div>` : '';
+    return `<div class="m ${m.role}">${esc(m.content)}${sum}</div>`;
+  }).join('');
+  if (atBottom) log.scrollTop = log.scrollHeight;
+}
+function renderVersions(cur) {
+  $('#versions').innerHTML = DATA.versions.slice().reverse().map(v =>
+    `<div class="${cur && v.id===cur.id?'cur':''}">v${v.number} · ${v.status}${v.duration? ' · '+v.duration.toFixed(1)+'s':''}
+     <button onclick="play('${v.id}')">▶</button> <button onclick="restore('${v.id}')">restore</button><br>
+     <small>${esc((v.summary||'').split('\n')[0])}</small></div>`).join('');
+}
+function play(id) { const v = DATA.versions.find(x => x.id === id); if (v && v.video_url) { $('#player').src = v.video_url; shownVideo = id; } }
+async function restore(id) { await api(`/api/projects/${PID}/versions/${id}/restore`, {method:'POST'}); shownVideo = null; refresh(); }
+
+async function loadTranscript() {
+  try {
+    const t = await api(`/api/projects/${PID}/transcript`);
+    $('#transcript').innerHTML = t.sentences.map(s => `<span class="${s.dropped?'drop':''}">` +
+      s.words.map(w => w.kept ? `<span title="${w.out_start}s">${esc(w.text)}</span>` : `<s>${esc(w.text)}</s>`).join(' ') + '</span>').join(' ');
+  } catch (e) { $('#transcript').textContent = ''; }
+}
+
+$('#up').onsubmit = async e => {
+  e.preventDefault(); $('#upmsg').textContent = 'Uploading…';
+  try { const p = await api('/api/projects', {method:'POST', body:new FormData(e.target)}); $('#upmsg').textContent = ''; e.target.reset(); open(p.id); }
+  catch (err) { $('#upmsg').textContent = err.message; }
+};
+async function send(text) {
+  if (!PID || !text) return;
+  $('#msg').value = '';
+  DATA.messages.push({role:'user', content:text}); renderLog();
+  try { await api(`/api/projects/${PID}/chat`, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({message:text})}); }
+  catch (err) { DATA.messages.push({role:'assistant', content:'⚠ '+err.message}); renderLog(); return; }
+  shownVideo = null; refresh();
+}
+$('#chatform').onsubmit = e => { e.preventDefault(); send($('#msg').value.trim()); };
+document.querySelectorAll('.chips button').forEach(b => b.onclick = () => send(b.textContent));
+async function upAsset(kind) {
+  const f = $('#'+kind).files[0]; if (!f || !PID) return;
+  const fd = new FormData(); fd.append('file', f);
+  await api(`/api/projects/${PID}/assets/${kind}`, {method:'POST', body:fd});
+  send(kind === 'logo' ? 'add my logo' : 'use my music');
+}
+async function saveEdl() {
+  try { const edl = JSON.parse($('#edl').value);
+    await api(`/api/projects/${PID}/versions`, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({edl, note:'Edited the recipe by hand'})});
+    shownVideo = null; refresh();
+  } catch (e) { alert(e.message); }
+}
+loadMeta(); loadProjects();
+</script>
+</body>
+</html>
