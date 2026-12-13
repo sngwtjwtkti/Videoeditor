@@ -16,10 +16,35 @@ def which_brain() -> str:
     return "claude" if os.environ.get("ANTHROPIC_API_KEY") else "local"
 
 
-def chat(message: str, edl: dict, analysis: dict, history: list[dict] | None = None) -> dict:
+def _short_error(ex: Exception) -> str:
+    msg = getattr(ex, "message", None) or str(ex)
+    body = getattr(ex, "body", None)
+    if isinstance(body, dict):
+        msg = (body.get("error") or {}).get("message") or msg
+    return f"{type(ex).__name__}: {str(msg)[:200]}"
+
+
+def check_claude() -> dict:
+    """Free health check: counting tokens is not billed, but it validates the key and model."""
+    if which_brain() != "claude":
+        return {"brain": "local", "ok": True, "detail": "No ANTHROPIC_API_KEY set: the free local brain is used."}
+    from . import claude
+
+    try:
+        import anthropic
+
+        n = anthropic.Anthropic().messages.count_tokens(model=claude.MODEL, system=claude.SYSTEM, tools=[claude.TOOL],
+                                                       messages=[{"role": "user", "content": "make it shorter"}])
+        return {"brain": "claude", "ok": True, "model": claude.MODEL, "input_tokens_per_message_base": n.input_tokens}
+    except Exception as ex:
+        return {"brain": "claude", "ok": False, "model": claude.MODEL, "detail": _short_error(ex)}
+
+
+def chat(message: str, edl: dict, analysis: dict, history: list[dict] | None = None,
+         force_local: bool = False) -> dict:
     edl = normalize(edl)
     plan = build_plan(edl, analysis)
-    brain = which_brain()
+    brain = "local" if force_local else which_brain()
     usage = None
     if brain == "claude":
         from . import claude
@@ -29,7 +54,7 @@ def chat(message: str, edl: dict, analysis: dict, history: list[dict] | None = N
             usage = out.get("usage")
         except Exception as ex:  # network/API trouble: fall back so the user is never stuck
             out = local.respond(message, edl, analysis, plan)
-            out["reply"] = f"(Claude was unreachable: {type(ex).__name__}; used the quick editor.) " + out["reply"]
+            out["reply"] = f"(Claude failed: {_short_error(ex)}. Used the free editor instead.) " + out["reply"]
             brain = "local"
     else:
         out = local.respond(message, edl, analysis, plan)

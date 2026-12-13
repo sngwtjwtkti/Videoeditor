@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from brain import chat as brain_chat
-from brain import which_brain
+from brain import check_claude, which_brain
 from brain.ops import apply_ops, explain
 from engine.config import CAPTION_STYLES, PLATFORMS
 from engine.edl import normalize
@@ -177,6 +177,13 @@ def transcript(pid: str, version_id: str | None = None):
 # ------------------------------------------------------------------ editing
 class ChatIn(BaseModel):
     message: str
+    brain: str | None = None  # "local" forces the free brain (no API cost)
+
+
+@app.get("/api/brain/check")
+def brain_check():
+    """Validates the Claude key and model without spending anything (token counting is free)."""
+    return check_claude()
 
 
 @app.post("/api/projects/{pid}/chat")
@@ -204,7 +211,7 @@ def chat(pid: str, body: ChatIn):
         return restore_version(pid, target["id"], user_message=msg)
     history = [{"role": m["role"], "content": m["content"]} for m in store.messages(pid)]
     store.add_message(pid, "user", msg)
-    res = brain_chat(msg, current["edl"] if current else {}, _analysis(pid), history)
+    res = brain_chat(msg, current["edl"] if current else {}, _analysis(pid), history, force_local=body.brain == "local")
     version = None
     if res["changed"]:
         version = store.add_version(pid, res["edl"], res["summary"], "chat")
