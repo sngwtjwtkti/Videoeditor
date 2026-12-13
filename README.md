@@ -7,6 +7,16 @@ raw talking clip  →  pauses + "um"s cut  →  punch-in zooms  →  word-by-wor
                   →  music ducked under the voice  →  vertical, face-tracked  →  MP4 + SRT + VTT
 ```
 
+## The web app
+
+`server/static/` (index.html, app.css, app.js; plain JS, no build step). Chat-first, like Lovable: you talk, the video updates.
+
+- **Home:** a capsule input with **+** (add clips or photos), **mic** (voice typing through the browser's own speech recognition, free) and **send**. Type what you want before the footage is ready; it runs as soon as it is. A pasted video link works too. Drag and drop anywhere.
+- **Studio:** chat on the left (each edit shows as a version card, with the Claude cost per reply), the video on the right with a Preview / HD badge, the cut timeline and a strip of every version (click to watch, "Use this" to go back). The quick preview shows within seconds and the HD version replaces it in place.
+- **Export menu:** MP4, captions, YouTube / square / vertical, thumbnail, GIF, MP3, timeline file, title + hashtags. **Share** makes a public watch page.
+- **Edit by hand** (hidden by default): transcript word cutting, the raw recipe, webhook. **Brand kit & styles** in the sidebar.
+- Works on phones: a Chat / Video switch and a slide-out project list. The access key is asked once on a lock screen.
+
 ## The spine
 
 | Part | What it does | Code |

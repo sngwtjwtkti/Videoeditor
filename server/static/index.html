@@ -2,311 +2,106 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Cutroom (ugly V2)</title>
-<style>
-  body { font-family: system-ui, sans-serif; margin: 0; background: #f2f2f2; color: #111; }
-  header { background: #111; color: #fff; padding: 8px 14px; display: flex; gap: 14px; align-items: center; }
-  header b { font-size: 18px; } header small { color: #aaa; }
-  main { display: grid; grid-template-columns: 230px 1fr 390px; gap: 10px; padding: 10px; }
-  @media (max-width: 1000px) { main { grid-template-columns: 1fr; } }
-  section { background: #fff; border: 1px solid #ccc; padding: 10px; min-width: 0; }
-  h3 { margin: 10px 0 6px; font-size: 13px; text-transform: uppercase; color: #555; }
-  #projects div { padding: 6px; border-bottom: 1px solid #eee; cursor: pointer; }
-  #projects div.on { background: #ffe600; }
-  video { width: 100%; max-height: 62vh; background: #000; }
-  #status { font-size: 13px; margin: 6px 0; }
-  .bar { height: 8px; background: #ddd; } .bar > i { display: block; height: 100%; background: #0a7; width: 0; }
-  #timeline { position: relative; height: 22px; background: #333; margin: 6px 0; cursor: pointer; }
-  #timeline span { position: absolute; top: 0; height: 100%; border-right: 1px solid #111; }
-  #timeline em { position: absolute; top: -2px; width: 2px; height: 26px; background: #f33; }
-  #log { height: 40vh; overflow: auto; border: 1px solid #ddd; padding: 6px; background: #fafafa; }
-  .m { margin: 6px 0; padding: 6px 8px; border-radius: 6px; white-space: pre-wrap; font-size: 14px; }
-  .user { background: #dbeafe; margin-left: 30px; } .assistant { background: #eee; margin-right: 30px; }
-  .sum { font-size: 12px; color: #555; margin-top: 4px; }
-  #chatform { display: flex; gap: 6px; margin-top: 8px; } #chatform input { flex: 1; padding: 8px; }
-  button { padding: 6px 9px; cursor: pointer; }
-  #versions div { font-size: 13px; padding: 4px 0; border-bottom: 1px solid #eee; }
-  #versions div.cur { font-weight: bold; }
-  #transcript { font-size: 14px; line-height: 1.8; max-height: 24vh; overflow: auto; }
-  #transcript span.w { cursor: pointer; border-radius: 3px; padding: 0 1px; }
-  #transcript span.w:hover { background: #ffe600; }
-  #transcript span.cut { color: #b00; text-decoration: line-through; }
-  #transcript .drop span.w { color: #999; }
-  .chips button { font-size: 12px; padding: 4px 7px; margin: 2px; }
-  textarea { width: 100%; height: 200px; font-family: monospace; font-size: 11px; }
-  .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 13px; margin: 4px 0; }
-  #meta-out { font-size: 13px; white-space: pre-wrap; background: #fafafa; border: 1px solid #ddd; padding: 6px; display: none; }
-  label { font-size: 12px; }
-</style>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#0b0b0d">
+<title>Cutroom</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%23ff7a3a'/%3E%3Cstop offset='1' stop-color='%23ff2e7e'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='8' fill='url(%23g)'/%3E%3Cpath d='M12 9.5v13l11-6.5z' fill='white'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/app.css?v=3">
 </head>
 <body>
-<header><b>CUTROOM</b><small>ugly V2: upload → type → watch</small><span id="meta" style="margin-left:auto;font-size:12px"></span></header>
-<main>
-  <section>
-    <h3>New video</h3>
-    <form id="up">
-      <input type="file" name="files" multiple accept="video/*,image/*" required><br><br>
-      <input name="title" placeholder="title (optional)" style="width:95%"><br><br>
-      <button>Upload &amp; auto-edit</button>
-    </form>
-    <div class="row"><input id="url" placeholder="…or paste a video link" style="flex:1"><button onclick="fromUrl()">Import</button></div>
-    <div id="upmsg" style="font-size:12px"></div>
-    <h3>Projects</h3>
-    <div id="projects"></div>
-    <details style="margin-top:10px"><summary>Brand kit</summary>
-      <div class="row"><label>Caption style <select id="b_caption_style"><option></option><option>pop</option><option>karaoke</option><option>bold</option><option>boxed</option><option>minimal</option></select></label></div>
-      <div class="row"><label>Highlight <input id="b_highlight_color" type="color" value="#ffe600"></label></div>
-      <div class="row"><label>Music <select id="b_music_track"><option></option><option>upbeat</option><option>chill</option><option>cinematic</option></select></label></div>
-      <div class="row"><label>Look <select id="b_look"><option></option><option>cinematic</option><option>warm</option><option>cool</option><option>vintage</option><option>vibrant</option><option>moody</option><option>teal_orange</option><option>pastel</option><option>bw</option></select></label></div>
-      <div class="row"><label>End card <input id="b_cta_text" placeholder="Follow for more"></label></div>
-      <div class="row"><label><input type="checkbox" id="b_apply_to_new"> use on every new video</label></div>
-      <button onclick="saveBrand()">Save brand kit</button>
-    </details>
-  </section>
-
-  <section>
-    <h3 id="ptitle">Pick or upload a video</h3>
-    <video id="player" controls playsinline></video>
-    <div id="timeline" title="cuts in this version (click to jump)"></div>
-    <div id="status"></div>
-    <div class="bar"><i id="prog"></i></div>
-    <div class="row" id="downloads"></div>
-    <div class="row" id="exports"></div>
-    <div id="meta-out"></div>
-    <h3>Transcript <small style="text-transform:none;color:#888">(click a word to cut it, click a red word to bring it back)</small></h3>
-    <div id="transcript"></div>
-    <details style="margin-top:10px"><summary>Uploads: logo, music, images</summary>
-      <div class="row">Logo: <input type="file" id="logo" accept="image/*"> <button onclick="upAsset('logo')">upload</button></div>
-      <div class="row">Music: <input type="file" id="music" accept="audio/*"> <button onclick="upAsset('music')">upload</button></div>
-      <div class="row">Image pop-in: <input type="file" id="image" accept="image/*"> <button onclick="upAsset('image')">upload at current moment</button></div>
-    </details>
-    <details style="margin-top:6px"><summary>Webhook + advanced recipe (EDL)</summary>
-      <div class="row"><input id="hook" placeholder="https://… called when a render finishes" style="flex:1"><button onclick="saveHook()">Save webhook</button></div>
-      <textarea id="edl"></textarea><button onclick="saveEdl()">Render this recipe</button>
-    </details>
-  </section>
-
-  <section>
-    <h3>Chat <small id="brain" style="text-transform:none;color:#888"></small></h3>
-    <div id="log"></div>
-    <div class="chips">
-      <button>give me 3 versions</button><button>make 3 shorts</button><button>make it 30 seconds</button>
-      <button>karaoke captions</button><button>bold captions</button><button>start with the best line</button>
-      <button>cinematic look</button><button>blur my background</button><button>add emojis</button>
-      <button>add a progress bar</button><button>add sound effects</button><button>clean up the audio</button>
-      <button>zoom transitions</button><button>fast paced</button><button>freeze here</button>
-      <button>chill music</button><button>make it square</button><button>undo</button>
+<div id="app">
+  <aside id="sidebar">
+    <div class="brand"><span class="logo" data-icon="logo"></span>Cutroom</div>
+    <button class="new-btn" id="newBtn"><span data-icon="plus"></span>New video</button>
+    <div class="side-label">Projects</div>
+    <div id="projectList"></div>
+    <div class="side-foot">
+      <button class="side-link" id="brandBtn"><span data-icon="palette"></span>Brand kit &amp; styles</button>
+      <div class="engine" id="engine"><i class="dot"></i><span>Connecting…</span></div>
     </div>
-    <form id="chatform"><input id="msg" placeholder="Type what you want… (&quot;here&quot; = where the video is paused)" autocomplete="off"><button>Send</button></form>
-    <h3>Versions</h3>
-    <div id="versions"></div>
-  </section>
-</main>
-<script>
-let PID = null, DATA = null, shownVideo = null, poll = null, TRANSCRIPT = null, CUR = null;
-const $ = s => document.querySelector(s);
-const api = async (url, opts={}) => {
-  const r = await fetch(url, opts);
-  const j = await r.json().catch(() => ({}));
-  if (r.status === 401) { unlock(); throw new Error('locked'); }
-  if (!r.ok) throw new Error(j.detail || r.statusText);
-  return j;
-};
-const post = (url, body) => api(url, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body||{})});
-let asked = false;
-function unlock() {
-  if (asked) return; asked = true;
-  const k = prompt('Cutroom access key:');
-  if (k) {
-    const secure = location.protocol === 'https:' ? '; Secure' : '';
-    document.cookie = `cutroom_key=${encodeURIComponent(k.trim())}; path=/; max-age=31536000; SameSite=Lax${secure}`;
-    location.reload();
-  }
-}
-function esc(s){ return String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+  </aside>
+  <div id="scrim"></div>
 
-async function loadMeta() {
-  const m = await api('/api/meta');
-  $('#meta').textContent = `brain: ${m.brain} · storage: ${m.store}`;
-  $('#brain').textContent = m.brain === 'claude' ? '(Claude)' : '(free local brain)';
-  try { const b = await api('/api/brand'); for (const [k, v] of Object.entries(b)) { const el = $('#b_' + k); if (el) { if (el.type === 'checkbox') el.checked = !!v; else el.value = v; } } } catch (e) {}
-}
-async function loadProjects() {
-  const ps = await api('/api/projects');
-  $('#projects').innerHTML = ps.map(p => `<div data-id="${p.id}" class="${p.id===PID?'on':''}">${esc(p.title)}<br><small>${p.status}${p.duration? ' · '+p.duration.toFixed(0)+'s raw':''}</small></div>`).join('') || '<small>none yet</small>';
-  document.querySelectorAll('#projects div[data-id]').forEach(d => d.onclick = () => openProject(d.dataset.id));
-}
-async function openProject(id) {
-  PID = id; shownVideo = null; loadProjects(); await refresh(); loadTranscript();
-  clearInterval(poll); poll = setInterval(refresh, 2000);
-}
-async function refresh() {
-  if (!PID) return;
-  DATA = await api(`/api/projects/${PID}`);
-  const p = DATA.project, vs = DATA.versions;
-  $('#ptitle').textContent = p.title;
-  $('#hook').value = $('#hook').value || p.webhook_url || '';
-  const cur = vs.find(v => v.id === p.current_version_id) || vs[vs.length-1];
-  CUR = cur;
-  let st = '', pr = 0;
-  if (p.status !== 'ready') {
-    st = p.status === 'error' ? 'Error: ' + p.error : `Processing (transcribing, finding faces)…`; pr = p.progress;
-    $('#downloads').innerHTML = p.status === 'error' ? `<button onclick="retry()">Retry processing</button>` : '';
-  } else if (cur) {
-    const lbl = `Version ${cur.number}${cur.label ? ' · ' + cur.label : ''}`;
-    st = cur.status === 'done' ? `${lbl} · ${cur.duration?.toFixed(1)}s` :
-         cur.status === 'draft' ? `${lbl} · quick preview · HD on its way…` :
-         cur.status === 'superseded' ? `${lbl} · quick preview` :
-         cur.status === 'error' ? 'Render error: ' + cur.error : `Making a quick preview of version ${cur.number}${cur.label ? ' (' + cur.label + ')' : ''}…`;
-    pr = cur.status === 'draft' ? cur.progress : (cur.status === 'superseded' ? 1 : cur.progress);
-    // show the best thing we have: the HD render, else this version's quick preview, else the last finished one
-    const mine = cur.status === 'done' ? cur.video_url : cur.draft_url;
-    const fallback = vs.slice().reverse().find(v => v.status === 'done');
-    const pick = mine ? {key: cur.id + (cur.status === 'done' ? ':hd' : ':draft'), url: mine, same: cur.id}
-               : (fallback && !$('#player').src ? {key: fallback.id + ':hd', url: fallback.video_url, same: fallback.id} : null);
-    if (pick && shownVideo !== pick.key) {
-      showVideo(pick.url, pick.key, shownVideo && shownVideo.split(':')[0] === pick.same);
-      loadTranscript();
-      $('#edl').value = JSON.stringify(cur.edl, null, 1);
-    }
-    if (!$('#edl').value) $('#edl').value = JSON.stringify(cur.edl, null, 1);
-    $('#downloads').innerHTML = cur.status === 'done' ?
-      `<a href="${cur.video_url}" download>⬇ MP4</a> <a href="${cur.srt_url||'#'}" download>⬇ SRT</a> <a href="${cur.vtt_url||'#'}" download>⬇ VTT</a>
-       <button onclick="share()">${cur.share_url ? 'Copy share link' : 'Share link'}</button> <button onclick="metaInfo()">Title + hashtags</button>` : '';
-    renderExports(cur);
-  }
-  $('#status').textContent = st;
-  $('#prog').style.width = Math.round((pr||0)*100) + '%';
-  renderLog(); renderVersions(cur);
-}
-function renderExports(v) {
-  if (!v || v.status !== 'done') { $('#exports').innerHTML = ''; return; }
-  const ex = v.exports || {};
-  const btn = (kind, platform, label) => {
-    const key = platform ? `${kind}:${platform}` : kind; const e = ex[key];
-    if (e && e.status === 'done') return `<a href="${e.url}" download>⬇ ${label}</a>`;
-    if (e && (e.status === 'working' || e.status === 'queued')) return `<span>${label}…</span>`;
-    if (e && e.status === 'error') return `<button title="${esc(e.error)}" onclick="doExport('${kind}','${platform||''}')">${label} (retry)</button>`;
-    return `<button onclick="doExport('${kind}','${platform||''}')">${label}</button>`;
-  };
-  $('#exports').innerHTML = 'Also: ' + [btn('platform','youtube','YouTube 16:9'), btn('platform','square','Square'), btn('platform','tiktok','Vertical'),
-    btn('thumbnail',null,'Thumbnail'), btn('gif',null,'GIF'), btn('audio',null,'MP3'), btn('otio',null,'Timeline (OTIO)')].join(' ');
-}
-async function doExport(kind, platform) {
-  await post(`/api/projects/${PID}/versions/${CUR.id}/export`, {kind, platform: platform || null}); refresh();
-}
-async function share() {
-  const r = CUR.share_url ? {share_url: CUR.share_url} : await post(`/api/projects/${PID}/versions/${CUR.id}/share`);
-  const url = location.origin + r.share_url;
-  try { await navigator.clipboard.writeText(url); } catch (e) {}
-  alert('Public link (anyone with it can watch):\n' + url); refresh();
-}
-async function metaInfo() {
-  const m = await api(`/api/projects/${PID}/versions/${CUR.id}/metadata`);
-  const el = $('#meta-out'); el.style.display = 'block';
-  el.textContent = `TITLE: ${m.title}\n\nDESCRIPTION:\n${m.description}\n\nHASHTAGS: ${m.hashtags.join(' ')}`;
-}
-function renderTimeline() {
-  const tl = $('#timeline'); if (!TRANSCRIPT) { tl.innerHTML = ''; return; }
-  const plan = TRANSCRIPT.plan, D = plan.duration || 1;
-  const colors = {normal: ['#3a7', '#2b6'], freeze: ['#38f','#38f'], reverse: ['#c6f','#c6f']};
-  tl.innerHTML = plan.segments.map((s, i) => `<span style="left:${s.out_start/D*100}%;width:${(s.out_end-s.out_start)/D*100}%;background:${(colors[s.kind]||colors.normal)[i%2]}" title="${s.kind} ${s.out_start.toFixed(1)}–${s.out_end.toFixed(1)}s"></span>`).join('') + '<em id="ph"></em>';
-}
-setInterval(() => { const ph = $('#ph'); const v = $('#player'); if (ph && TRANSCRIPT && v.duration) ph.style.left = (v.currentTime / TRANSCRIPT.plan.duration * 100) + '%'; }, 200);
-$('#timeline').onclick = e => { const r = e.currentTarget.getBoundingClientRect(); if (TRANSCRIPT) $('#player').currentTime = (e.clientX - r.left) / r.width * TRANSCRIPT.plan.duration; };
-function renderLog() {
-  const log = $('#log'), atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
-  const vById = Object.fromEntries(DATA.versions.map(v => [v.id, v]));
-  log.innerHTML = DATA.messages.map(m => {
-    const v = m.version_id && vById[m.version_id];
-    const sum = (m.role === 'assistant' && v && v.summary && v.created_by === 'chat') ? `<div class="sum">→ v${v.number}: ${esc(v.summary)}</div>` : '';
-    const tag = (m.role === 'assistant' && m.brain && m.brain.startsWith('claude')) ? `<div class="sum">🧠 ${esc(m.brain)}</div>` : '';
-    return `<div class="m ${m.role}">${esc(m.content)}${sum}${tag}</div>`;
-  }).join('');
-  if (atBottom) log.scrollTop = log.scrollHeight;
-}
-function renderVersions(cur) {
-  $('#versions').innerHTML = DATA.versions.slice().reverse().map(v =>
-    `<div class="${cur && v.id===cur.id?'cur':''}">v${v.number}${v.label ? ' · ' + esc(v.label) : ''} · ${({draft: 'preview, HD coming', superseded: 'preview'})[v.status] || v.status}${v.duration? ' · '+v.duration.toFixed(1)+'s':''}
-     <button onclick="play('${v.id}')">▶</button> <button onclick="restore('${v.id}')">use this</button><br>
-     <small>${esc((v.summary||'').split('\n')[0])}</small></div>`).join('');
-}
-function showVideo(url, key, keepPlace) {
-  // HD replacing the quick preview of the same version: keep the place and keep playing
-  const p = $('#player'), t = p.currentTime, playing = !p.paused && !p.ended;
-  p.src = url; shownVideo = key;
-  if (keepPlace) p.addEventListener('loadedmetadata', () => { p.currentTime = Math.min(t, p.duration || t); if (playing) p.play().catch(() => {}); }, {once: true});
-}
-function play(id) {
-  const v = DATA.versions.find(x => x.id === id); if (!v) return;
-  if (v.video_url) showVideo(v.video_url, v.id + ':hd'); else if (v.draft_url) showVideo(v.draft_url, v.id + ':draft');
-}
-async function retry() { await post(`/api/projects/${PID}/retry`); refresh(); }
-async function restore(id) { await post(`/api/projects/${PID}/versions/${id}/restore`); shownVideo = null; refresh(); }
+  <main id="main">
+    <!-- HOME: start a new video -->
+    <section id="home">
+      <div class="home-top"><button class="icon-btn" data-nav><span data-icon="menu"></span></button></div>
+      <div class="home-inner">
+        <div class="hero">
+          <h1>Turn raw clips into<br><span>finished videos</span></h1>
+          <p>Drop your footage and say what you want. Cutroom cuts the pauses, adds captions, music and zooms, and keeps editing as you chat.</p>
+        </div>
+        <div class="capsule" id="homeCap"></div>
+        <div class="home-chips" id="homeChips"></div>
+        <div class="home-foot">You can also paste a link to a video file.</div>
+        <div class="recent" id="recent"></div>
+      </div>
+    </section>
 
-async function loadTranscript() {
-  try {
-    TRANSCRIPT = await api(`/api/projects/${PID}/transcript`);
-    $('#transcript').innerHTML = TRANSCRIPT.sentences.map(s => `<span class="${s.dropped?'drop':''}">` +
-      s.words.map(w => `<span class="w ${w.kept?'':'cut'}" data-id="${w.id}" data-kept="${w.kept?1:0}" title="${w.kept ? 'at ' + w.out_start + 's: click to cut' : 'click to bring back'}">${esc(w.text)}</span>`).join(' ') + '</span>').join(' ');
-    document.querySelectorAll('#transcript span.w').forEach(el => el.onclick = () => toggleWord(+el.dataset.id, el.dataset.kept === '1'));
-    renderTimeline();
-  } catch (e) { $('#transcript').textContent = ''; }
-}
-async function toggleWord(id, kept) {
-  const op = kept ? 'remove_words' : 'restore_words';
-  await post(`/api/projects/${PID}/versions`, {ops: [{op, from_word: id, to_word: id}], note: kept ? 'Cut a word in the transcript' : 'Brought a word back'});
-  shownVideo = null; refresh();
-}
-
-$('#up').onsubmit = async e => {
-  e.preventDefault(); $('#upmsg').textContent = 'Uploading…';
-  try { const p = await api('/api/projects', {method:'POST', body:new FormData(e.target)}); $('#upmsg').textContent = ''; e.target.reset(); openProject(p.id); }
-  catch (err) { $('#upmsg').textContent = err.message; }
-};
-async function fromUrl() {
-  const url = $('#url').value.trim(); if (!url) return; $('#upmsg').textContent = 'Downloading…';
-  try { const p = await post('/api/projects/from_url', {url}); $('#upmsg').textContent = ''; $('#url').value=''; openProject(p.id); }
-  catch (err) { $('#upmsg').textContent = err.message; }
-}
-async function send(text) {
-  if (!PID || !text) return;
-  $('#msg').value = '';
-  DATA.messages.push({role:'user', content:text}); renderLog();
-  const v = $('#player');
-  const at = v.src && !isNaN(v.currentTime) ? v.currentTime : null;
-  try { await post(`/api/projects/${PID}/chat`, {message: text, at}); }
-  catch (err) { DATA.messages.push({role:'assistant', content:'⚠ '+err.message}); renderLog(); return; }
-  shownVideo = null; refresh();
-}
-$('#chatform').onsubmit = e => { e.preventDefault(); send($('#msg').value.trim()); };
-document.querySelectorAll('.chips button').forEach(b => b.onclick = () => send(b.textContent));
-async function upAsset(kind) {
-  const f = $('#'+kind).files[0]; if (!f || !PID) return;
-  const fd = new FormData(); fd.append('file', f);
-  const a = await api(`/api/projects/${PID}/assets/${kind}`, {method:'POST', body:fd});
-  if (kind === 'image') {
-    // pop the image in at the moment the player is paused (converted to source time)
-    const t = $('#player').currentTime || 0;
-    const seg = TRANSCRIPT && TRANSCRIPT.plan.segments.find(s => s.out_start <= t && t <= s.out_end);
-    const src = seg ? seg.src_start + (t - seg.out_start) * (seg.speed || 1) : t;
-    const edl = JSON.parse(JSON.stringify(CUR.edl)); edl.overlays = (edl.overlays || []).concat([{asset: a.id, at: src, duration: 3, position: 'upper', size: 0.55}]);
-    await post(`/api/projects/${PID}/versions`, {edl, note: 'Added an image pop-in'}); shownVideo = null; refresh(); return;
-  }
-  send(kind === 'logo' ? 'add my logo' : 'use my music');
-}
-async function saveEdl() {
-  try { const edl = JSON.parse($('#edl').value); await post(`/api/projects/${PID}/versions`, {edl, note:'Edited the recipe by hand'}); shownVideo = null; refresh(); }
-  catch (e) { alert(e.message); }
-}
-async function saveHook() { await api(`/api/projects/${PID}/webhook`, {method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify({url: $('#hook').value.trim() || null})}); alert('Saved'); }
-async function saveBrand() {
-  const b = {}; ['caption_style','highlight_color','music_track','look','cta_text'].forEach(k => { const v = $('#b_'+k).value; if (v) b[k] = v; });
-  b.apply_to_new = $('#b_apply_to_new').checked;
-  await api('/api/brand', {method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify(b)}); alert('Brand kit saved. Say "use my brand kit" on any video.');
-}
-loadMeta(); loadProjects();
-</script>
+    <!-- STUDIO: one project -->
+    <section id="studio" class="hidden">
+      <header class="topbar">
+        <button class="icon-btn only-mobile" data-nav><span data-icon="menu"></span></button>
+        <div class="title" id="pTitle"></div>
+        <span class="pill" id="pStatus"><i></i><span></span></span>
+        <div class="sp"></div>
+        <button class="btn" id="shareBtn"><span data-icon="link"></span><span class="lbl">Share</span></button>
+        <button class="btn primary" id="exportBtn"><span data-icon="download"></span><span class="lbl">Export</span></button>
+      </header>
+      <div class="seg" id="seg">
+        <button data-view="chat" class="on">Chat</button>
+        <button data-view="video">Video<span class="nd hidden" id="segDot"></span></button>
+      </div>
+      <div class="split">
+        <div id="chatPane">
+          <div id="log"></div>
+          <div class="composer">
+            <div class="chips-row" id="chips"></div>
+            <div class="capsule" id="chatCap"></div>
+            <div class="hint">"here" means the moment where the video is paused. Enter to send, Shift+Enter for a new line.</div>
+          </div>
+        </div>
+        <div id="stagePane">
+          <div class="stage-wrap"><div class="stage" id="stage"></div></div>
+          <div class="progress hidden" id="progress"><i></i></div>
+          <div class="stage-bar">
+            <div class="info" id="stageInfo"></div>
+            <button class="btn small" id="toolsBtn"><span data-icon="sliders"></span>Edit by hand</button>
+          </div>
+          <div id="timeline" title="Cuts in this version. Click to jump."></div>
+          <div class="versions" id="versions"></div>
+          <div class="tools hidden" id="tools">
+            <div class="tabs">
+              <button class="tab on" data-tab="transcript">Transcript</button>
+              <button class="tab" data-tab="recipe">Recipe</button>
+              <button class="tab" data-tab="webhook">Webhook</button>
+              <div class="sp"></div>
+              <button class="icon-btn" id="toolsClose" style="width:30px;height:30px"><span data-icon="x"></span></button>
+            </div>
+            <div class="tab-body" data-body="transcript">
+              <p class="tool-note">Click a word to cut it. Click a red word to bring it back.</p>
+              <div id="transcript"></div>
+            </div>
+            <div class="tab-body hidden" data-body="recipe">
+              <p class="tool-note">The full edit as JSON. Change it and render it as a new version.</p>
+              <textarea class="inp" id="edl" spellcheck="false"></textarea>
+              <div style="margin-top:10px"><button class="btn small" id="edlBtn">Render this recipe</button></div>
+            </div>
+            <div class="tab-body hidden" data-body="webhook">
+              <p class="tool-note">Cutroom calls this address when a render finishes or fails.</p>
+              <div class="inline"><input class="inp" id="hook" placeholder="https://…"><button class="btn small" id="hookBtn">Save</button></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+<div id="toasts"></div>
+<input type="file" id="pickVideos" multiple accept="video/*,image/*" hidden>
+<input type="file" id="pickLogo" accept="image/*" hidden>
+<input type="file" id="pickMusic" accept="audio/*" hidden>
+<input type="file" id="pickImage" accept="image/*" hidden>
+<script src="/static/app.js?v=3"></script>
 </body>
 </html>
