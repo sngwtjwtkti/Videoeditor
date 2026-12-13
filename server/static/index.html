@@ -122,7 +122,8 @@ async function refresh() {
   $('#ptitle').textContent = p.title;
   const cur = vs.find(v => v.id === p.current_version_id) || vs[vs.length-1];
   let st = '', pr = 0;
-  if (p.status !== 'ready') { st = p.status === 'error' ? 'Error: ' + p.error : `Processing (transcribing, finding faces)…`; pr = p.progress; }
+  if (p.status !== 'ready') { st = p.status === 'error' ? 'Error: ' + p.error : `Processing (transcribing, finding faces)…`; pr = p.progress;
+    $('#downloads').innerHTML = p.status === 'error' ? `<button onclick="retry()">Retry processing</button>` : ''; }
   else if (cur) {
     st = cur.status === 'done' ? `Version ${cur.number} · ${cur.duration?.toFixed(1)}s` :
          cur.status === 'error' ? 'Render error: ' + cur.error : `Rendering version ${cur.number}…`;
@@ -158,6 +159,7 @@ function renderVersions(cur) {
      <small>${esc((v.summary||'').split('\n')[0])}</small></div>`).join('');
 }
 function play(id) { const v = DATA.versions.find(x => x.id === id); if (v && v.video_url) { $('#player').src = v.video_url; shownVideo = id; } }
+async function retry() { await api(`/api/projects/${PID}/retry`, {method:'POST'}); refresh(); }
 async function restore(id) { await api(`/api/projects/${PID}/versions/${id}/restore`, {method:'POST'}); shownVideo = null; refresh(); }
 
 async function loadTranscript() {

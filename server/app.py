@@ -135,6 +135,17 @@ async def create_project(files: list[UploadFile] = File(...), title: str = Form(
     return store.get_project(proj["id"])
 
 
+@app.post("/api/projects/{pid}/retry")
+def retry_project(pid: str):
+    """Reprocess the uploaded clips after a failure (no re-upload needed)."""
+    proj = _project_or_404(pid)
+    if proj["status"] not in ("error", "uploading"):
+        raise HTTPException(409, f"Project is {proj['status']}")
+    store.update_project(pid, status="processing", progress=0, error=None)
+    worker.submit("prepare", pid)
+    return store.get_project(pid)
+
+
 @app.get("/api/projects")
 def list_projects():
     return store.list_projects()

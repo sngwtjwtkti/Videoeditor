@@ -35,7 +35,7 @@ def _download_models():
 
 image = (
     modal.Image.debian_slim(python_version="3.12")
-    .apt_install("ffmpeg", "fontconfig", "libgl1", "libglib2.0-0")
+    .apt_install("ffmpeg", "fontconfig", "libgl1", "libglib2.0-0", "libegl1", "libgles2")  # GL libs: MediaPipe
     .pip_install_from_requirements("requirements.txt")
     .env({"CUTROOM_DATA_DIR": DATA, "CUTROOM_MODELS_DIR": MODELS, "CUTROOM_WHISPER_MODEL": WHISPER,
           "PYTHONUNBUFFERED": "1"})
