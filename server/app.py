@@ -391,9 +391,7 @@ def export_version(pid: str, vid: str, body: ExportIn):
     if body.kind == "platform" and body.platform not in PLATFORMS:
         raise HTTPException(400, f"platform must be one of {list(PLATFORMS)}")
     key = f"{body.kind}:{body.platform}" if body.kind == "platform" else body.kind
-    exs = dict(v.get("exports") or {})
-    exs[key] = {"status": "queued"}
-    store.update_version(pid, vid, exports=exs)
+    store.set_export(pid, vid, key, {"status": "queued"})
     worker.submit("export", pid, vid, body.kind, body.platform, body.title or "")
     return {"queued": key}
 

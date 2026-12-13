@@ -30,6 +30,11 @@ class FakePostgrest:
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         self.auth_seen.append((request.headers.get("apikey"), request.headers.get("authorization")))
+        if "/rpc/" in request.url.path:
+            body = json.loads(request.content)
+            v = next(r for r in self.tables["versions"] if r["id"] == body["p_version"])
+            v.setdefault("exports", {})[body["p_key"]] = body["p_value"]
+            return httpx.Response(200, json=v["exports"])
         table = request.url.path.rsplit("/", 1)[-1]
         rows = self.tables[table]
         flt = self._filters(request.url.params)
@@ -108,3 +113,6 @@ def test_full_round_trip(store, tmp_path):
         store.get_project("missing")
     assert all(k == "sb_secret_test" and auth == "Bearer sb_secret_test" for k, auth in store.fake.auth_seen)
     assert store._get("app_config", key="eq.access_key")[0]["value"] == "k"
+    store.set_export(p["id"], v2["id"], "gif", {"status": "done"})
+    store.set_export(p["id"], v2["id"], "otio", {"status": "working"})
+    assert store.get_version(p["id"], v2["id"])["exports"] == {"gif": {"status": "done"}, "otio": {"status": "working"}}
