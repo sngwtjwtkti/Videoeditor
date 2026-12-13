@@ -97,6 +97,7 @@ def test_full_round_trip(store, tmp_path):
     v2 = store.add_version(p["id"], {"speed": 1.2}, "second", "chat")
     assert (v1["number"], v2["number"]) == (1, 2)
     assert store.get_project(p["id"])["current_version_id"] == v2["id"]
+    assert [r["number"] for r in store.recent_versions(p["id"])] == [2, 1]
     store.update_version(p["id"], v2["id"], status="done")
     assert [v["status"] for v in store.versions(p["id"])] == ["queued", "done"]
     store.add_message(p["id"], "user", "hi")

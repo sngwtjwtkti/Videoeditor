@@ -154,12 +154,20 @@ async function refresh() {
     st = p.status === 'error' ? 'Error: ' + p.error : `Processing (transcribing, finding faces)…`; pr = p.progress;
     $('#downloads').innerHTML = p.status === 'error' ? `<button onclick="retry()">Retry processing</button>` : '';
   } else if (cur) {
-    st = cur.status === 'done' ? `Version ${cur.number}${cur.label ? ' · ' + cur.label : ''} · ${cur.duration?.toFixed(1)}s` :
-         cur.status === 'error' ? 'Render error: ' + cur.error : `Rendering version ${cur.number}${cur.label ? ' (' + cur.label + ')' : ''}…`;
-    pr = cur.progress;
-    const ready = cur.status === 'done' ? cur : vs.slice().reverse().find(v => v.status === 'done');
-    if (ready && ready.video_url && shownVideo !== ready.id && (cur.status === 'done' || !$('#player').src)) {
-      shownVideo = ready.id; $('#player').src = ready.video_url; loadTranscript();
+    const lbl = `Version ${cur.number}${cur.label ? ' · ' + cur.label : ''}`;
+    st = cur.status === 'done' ? `${lbl} · ${cur.duration?.toFixed(1)}s` :
+         cur.status === 'draft' ? `${lbl} · quick preview · HD on its way…` :
+         cur.status === 'superseded' ? `${lbl} · quick preview` :
+         cur.status === 'error' ? 'Render error: ' + cur.error : `Making a quick preview of version ${cur.number}${cur.label ? ' (' + cur.label + ')' : ''}…`;
+    pr = cur.status === 'draft' ? cur.progress : (cur.status === 'superseded' ? 1 : cur.progress);
+    // show the best thing we have: the HD render, else this version's quick preview, else the last finished one
+    const mine = cur.status === 'done' ? cur.video_url : cur.draft_url;
+    const fallback = vs.slice().reverse().find(v => v.status === 'done');
+    const pick = mine ? {key: cur.id + (cur.status === 'done' ? ':hd' : ':draft'), url: mine, same: cur.id}
+               : (fallback && !$('#player').src ? {key: fallback.id + ':hd', url: fallback.video_url, same: fallback.id} : null);
+    if (pick && shownVideo !== pick.key) {
+      showVideo(pick.url, pick.key, shownVideo && shownVideo.split(':')[0] === pick.same);
+      loadTranscript();
       $('#edl').value = JSON.stringify(cur.edl, null, 1);
     }
     if (!$('#edl').value) $('#edl').value = JSON.stringify(cur.edl, null, 1);
@@ -220,11 +228,20 @@ function renderLog() {
 }
 function renderVersions(cur) {
   $('#versions').innerHTML = DATA.versions.slice().reverse().map(v =>
-    `<div class="${cur && v.id===cur.id?'cur':''}">v${v.number}${v.label ? ' · ' + esc(v.label) : ''} · ${v.status}${v.duration? ' · '+v.duration.toFixed(1)+'s':''}
+    `<div class="${cur && v.id===cur.id?'cur':''}">v${v.number}${v.label ? ' · ' + esc(v.label) : ''} · ${({draft: 'preview, HD coming', superseded: 'preview'})[v.status] || v.status}${v.duration? ' · '+v.duration.toFixed(1)+'s':''}
      <button onclick="play('${v.id}')">▶</button> <button onclick="restore('${v.id}')">use this</button><br>
      <small>${esc((v.summary||'').split('\n')[0])}</small></div>`).join('');
 }
-function play(id) { const v = DATA.versions.find(x => x.id === id); if (v && v.video_url) { $('#player').src = v.video_url; shownVideo = id; } }
+function showVideo(url, key, keepPlace) {
+  // HD replacing the quick preview of the same version: keep the place and keep playing
+  const p = $('#player'), t = p.currentTime, playing = !p.paused && !p.ended;
+  p.src = url; shownVideo = key;
+  if (keepPlace) p.addEventListener('loadedmetadata', () => { p.currentTime = Math.min(t, p.duration || t); if (playing) p.play().catch(() => {}); }, {once: true});
+}
+function play(id) {
+  const v = DATA.versions.find(x => x.id === id); if (!v) return;
+  if (v.video_url) showVideo(v.video_url, v.id + ':hd'); else if (v.draft_url) showVideo(v.draft_url, v.id + ':draft');
+}
 async function retry() { await post(`/api/projects/${PID}/retry`); refresh(); }
 async function restore(id) { await post(`/api/projects/${PID}/versions/${id}/restore`); shownVideo = null; refresh(); }
 

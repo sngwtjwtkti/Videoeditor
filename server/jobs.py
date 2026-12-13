@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import copy
+import os
 import queue
 import threading
 import time
@@ -96,10 +97,34 @@ def run_prepare(store, pid: str) -> str | None:
     return v["id"]
 
 
-def run_render(store, pid: str, vid: str) -> None:
+class Superseded(Exception):
+    """A newer edit arrived while this version was rendering: its full render isn't needed."""
+
+
+def drafts_enabled() -> bool:
+    return os.environ.get("CUTROOM_DRAFTS", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def is_superseded(store, pid: str, v: dict) -> bool:
+    """True when the person has already moved past this version, so rendering it in full is wasted.
+    Variations ("give me 3 versions", shorts) are siblings the person picks between: they never
+    replace each other, and a variation batch made from this version doesn't replace it either."""
+    if v.get("created_by") == "variation":
+        return False
+    return any(x["number"] > v["number"] and x.get("created_by") != "variation"
+               for x in store.recent_versions(pid))
+
+
+def run_render(store, pid: str, vid: str, drafts: bool | None = None) -> None:
+    """Draft first (a rough preview in seconds), then the full-quality render. If a newer edit
+    arrives meanwhile, the full render is dropped and the draft stays as this version's preview."""
     st = store
     refresh_files()
     v = st.get_version(pid, vid)
+    drafts = drafts_enabled() if drafts is None else drafts
+    if drafts and is_superseded(st, pid, v):  # it was replaced before its turn even came
+        st.update_version(pid, vid, status="superseded", progress=0.0)
+        return
     st.update_version(pid, vid, status="rendering", progress=0.01, error=None)
     edl = copy.deepcopy(v["edl"])
     logo = next(iter(st.assets(pid, "logo")), None)
@@ -110,19 +135,41 @@ def run_render(store, pid: str, vid: str) -> None:
     if music and edl.get("music", {}).get("track") == "custom":
         edl["music"]["asset_path"] = str(st.local_asset(pid, music))
     overlay_paths = {a["id"]: str(st.local_asset(pid, a)) for a in st.assets(pid, "image")}
-    last = [0.0]
-
-    def prog(stage, p):
-        if time.time() - last[0] > 1.5:
-            last[0] = time.time()
-            st.update_version(pid, vid, progress=round(0.05 + 0.9 * p, 3))
+    name = f"v{v['number']}"
+    wants_hd = (edl.get("export") or {}).get("quality", "high") != "draft"
     try:
-        res = render_version(engine_dir(st, pid), edl, f"v{v['number']}", logo_path, prog, overlay_paths)
+        if drafts and wants_hd:
+            d0 = time.time()
+            dres = render_version(engine_dir(st, pid), edl, name, logo_path, None, overlay_paths, draft=True)
+            files_written()
+            st.publish_render(pid, vid, {"draft_video_path": Path(dres["path"]), "draft_poster_path": Path(dres["poster"])})
+            st.update_version(pid, vid, status="draft", progress=0.05, duration=dres["duration"])
+            print(f"[cutroom] {pid} {name}: draft in {time.time() - d0:.1f}s", flush=True)
+            if is_superseded(st, pid, v):
+                raise Superseded()
+        last = [0.0, time.time()]
+
+        def prog(stage, p):
+            now = time.time()
+            if now - last[0] > 1.5:
+                last[0] = now
+                st.update_version(pid, vid, progress=round(0.05 + 0.9 * p, 3))
+            if drafts and now - last[1] > 3.0:  # a newer edit? stop here, the draft already shows this one
+                last[1] = now
+                if is_superseded(st, pid, v):
+                    raise Superseded()
+        h0 = time.time()
+        res = render_version(engine_dir(st, pid), edl, name, logo_path, prog, overlay_paths)
         files_written()
         st.publish_render(pid, vid, {"video_path": Path(res["path"]), "poster_path": Path(res["poster"]),
                                      "srt_path": Path(res["srt"]) if res.get("srt") else None,
                                      "vtt_path": Path(res["vtt"]) if res.get("vtt") else None})
         st.update_version(pid, vid, status="done", progress=1.0, duration=res["duration"])
+        print(f"[cutroom] {pid} {name}: full render in {time.time() - h0:.1f}s", flush=True)
+    except Superseded:
+        st.update_version(pid, vid, status="superseded")
+        print(f"[cutroom] {pid} {name}: full render dropped, a newer edit arrived", flush=True)
+        return
     except Exception as ex:
         st.update_version(pid, vid, status="error", error=str(ex)[:500])
         fire_webhook(st, pid, {"event": "render.failed", "project_id": pid, "version_id": vid, "error": str(ex)[:300]})

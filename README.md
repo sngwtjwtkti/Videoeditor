@@ -49,6 +49,15 @@ Google Drive / Dropbox pickers (app keys), auto-tagging + footage search (Gemini
 
 Emoji images: Twemoji (CC-BY 4.0) via emoji-datasource-twitter. Fonts: Montserrat, Anton (SIL OFL).
 
+## Fast draft previews
+
+Every edit shows up twice: a **quick preview in a few seconds**, then the **full-quality render** in the background.
+
+- **Draft:** 540×960 (or 960×540), drawn from a 720p working copy of the footage (`master_720.mp4`, made at upload and on the fly for older projects; it decodes about 3× faster than the 1080p master), fastest encode, one-pass loudness. Stabilization and background blur/replacement are left to the full render. Locally a 24 s clip drafts in about 4.7 s versus 24 s for the old full render.
+- **Audio renders in parallel with the video** in both modes, which also made the full render about 20% faster.
+- **Job flow:** `queued → rendering → draft` (preview ready, full render running) `→ done`. If a newer edit arrives, the full render stops within about 3 seconds and the version ends as `superseded`, keeping its preview. Variations ("give me 3 versions", shorts) never replace each other.
+- API: each version has `draft_video_url` / `draft_poster_url` next to `video_url`. Set `CUTROOM_DRAFTS=0` to switch drafts off.
+
 ## Live on Modal (production)
 
 Every push to `main` runs the tests, then deploys with `modal deploy modal_app.py` (GitHub Action).
@@ -103,7 +112,7 @@ With `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` set, projects, versions and me
 ## Known V1 limits (honest list)
 
 - Music: three placeholder beds synthesised locally (upbeat, chill, cinematic) plus your own upload. A licensed library is the next step.
-- Rendering runs on CPU (about real-time for a 1080×1920 short on 2 cores).
+- Rendering runs on CPU (about real-time for a 1080×1920 short on 2 cores); drafts make a change visible in seconds.
 - Uploads go through the web function, which has a 150-second request limit: very large files on slow connections can time out (direct-to-storage uploads are a V2 item).
 - Speech-to-text model `small.en` is English-only; set `CUTROOM_WHISPER_MODEL=small` for other languages.
 - The UI is deliberately ugly. It exists to see the engine work.

@@ -142,7 +142,8 @@ class LocalStore:
             num = max([v["number"] for v in db["versions"]] or [0]) + 1
             v = {"id": str(uuid.uuid4()), "project_id": pid, "number": num, "edl": edl, "summary": summary,
                  "created_by": created_by, "status": "queued", "progress": 0, "error": None, "video_path": None,
-                 "poster_path": None, "srt_path": None, "vtt_path": None, "duration": None, "created_at": _now()}
+                 "poster_path": None, "srt_path": None, "vtt_path": None, "draft_video_path": None,
+                 "draft_poster_path": None, "duration": None, "created_at": _now()}
             db["versions"].append(v)
             db["project"]["current_version_id"] = v["id"]
             self._write(pid, db)
@@ -150,6 +151,11 @@ class LocalStore:
 
     def versions(self, pid: str) -> list[dict]:
         return sorted(self._read(pid)["versions"], key=lambda v: v["number"])
+
+    def recent_versions(self, pid: str, n: int = 20) -> list[dict]:
+        """Newest versions first, just id / number / created_by / status (cheap to ask often)."""
+        vs = sorted(self._read(pid)["versions"], key=lambda v: -v["number"])[:n]
+        return [{k: v.get(k) for k in ("id", "number", "created_by", "status")} for v in vs]
 
     def get_version(self, pid: str, vid: str) -> dict:
         v = next((v for v in self._read(pid)["versions"] if v["id"] == vid), None)
@@ -310,6 +316,10 @@ class SupabaseStore(LocalStore):
 
     def versions(self, pid: str) -> list[dict]:
         return self._get("versions", project_id=f"eq.{pid}", order="number")
+
+    def recent_versions(self, pid: str, n: int = 20) -> list[dict]:
+        return self._get("versions", project_id=f"eq.{pid}", select="id,number,created_by,status",
+                         order="number.desc", limit=str(n))
 
     def get_version(self, pid: str, vid: str) -> dict:
         rows = self._get("versions", project_id=f"eq.{pid}", id=f"eq.{vid}")
