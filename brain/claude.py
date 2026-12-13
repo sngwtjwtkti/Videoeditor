@@ -140,8 +140,11 @@ def _call(analysis: dict, dynamic: str, task_system: str | None = None) -> dict:
     msgs = [{"role": "user", "content": [
         {"type": "text", "text": _transcript_block(analysis), "cache_control": {"type": "ephemeral"}},
         {"type": "text", "text": dynamic}]}]
+    system.append({"type": "text", "text": "Always answer by calling the edit_video tool exactly once (use an empty "
+                   "changes list if nothing should change). Never answer in plain text."})
+    # this model rejects forced tool_choice ("tool"/"any"), so let it choose and instruct it to use the tool
     resp = client.messages.create(model=MODEL, max_tokens=2000, system=system, tools=[TOOL],
-                                  tool_choice={"type": "tool", "name": "edit_video"}, messages=msgs)
+                                  tool_choice={"type": "auto"}, messages=msgs)
     u = resp.usage
     usage = {"input_tokens": u.input_tokens, "output_tokens": u.output_tokens,
              "cache_read": getattr(u, "cache_read_input_tokens", 0) or 0,
@@ -150,7 +153,8 @@ def _call(analysis: dict, dynamic: str, task_system: str | None = None) -> dict:
         if block.type == "tool_use":
             data = block.input or {}
             return {"reply": data.get("reply") or "Done.", "ops": data.get("changes") or [], "usage": usage}
-    return {"reply": "Sorry, I couldn't work that out. Try rephrasing?", "ops": [], "usage": usage}
+    text = " ".join(b.text for b in resp.content if getattr(b, "type", "") == "text").strip()
+    return {"reply": text or "Sorry, I couldn't work that out. Try rephrasing?", "ops": [], "usage": usage}
 
 
 def respond(message: str, edl: dict, analysis: dict, plan, history: list[dict] | None = None,
