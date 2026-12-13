@@ -1,0 +1,80 @@
+# Cutroom: V1
+
+Upload raw footage, type what you want, get a finished video. Then keep chatting to change it.
+
+```
+raw talking clip  →  pauses + "um"s cut  →  punch-in zooms  →  word-by-word captions
+                  →  music ducked under the voice  →  vertical, face-tracked  →  MP4 + SRT + VTT
+```
+
+## The spine
+
+| Part | What it does | Code |
+|---|---|---|
+| Storage & upload | originals, renders, projects/versions/messages | `server/store.py` (Supabase or local disk) |
+| Understanding | words with exact timestamps (Whisper), fillers, sentences, loudness every 20 ms, face position, exposure/colour stats | `engine/analyze.py` |
+| **The recipe (EDL)** | one JSON that describes the whole edit; chat, manual edits and the API all change only this | `engine/edl.py` |
+| Planner | recipe + analysis → exact cuts, timings, zooms, caption words | `engine/planner.py` |
+| Brain | chat message → edit operations → new recipe | `brain/` (Claude, or the free local brain) |
+| Renderer | plan → video (reframe/zoom warp, colour LUT, transitions, captions, logo) + audio (micro-faded cuts, ducking, two-pass loudness) | `engine/render.py`, `engine/captions.py` |
+| Queue | renders in the background, progress reported | `server/jobs.py` |
+
+## V1 features: all built and tested
+
+- **Import:** videos, photos, several clips joined in order; any codec, phone variable-frame-rate, HDR → standard working format.
+- **Cutting:** silence removal (adapts to the room's noise), filler words (um/uh always; "like", "you know" only when used as padding), jump cuts, trim, cut by word/phrase/sentence/time, retake removal, target length ("make it 30 seconds": drops the weakest sentences and keeps the hook and the ending).
+- **Audio:** loudness to the platform target (−14 LUFS), voice clean-up (rumble cut, light compression), music beds with automatic ducking, fades, no clicks at cuts.
+- **Captions:** word-level timing; styles `pop` (active word highlighted and popped), `karaoke`, `bold`, `boxed`, `minimal`; colour, size, position; burned in, plus SRT/VTT files.
+- **Framing:** auto reframe to 9:16 / 1:1 / 4:5 / 16:9 following the face; punch-in zooms on cuts and on emphasised words.
+- **Colour:** auto exposure and white balance; brightness, contrast, saturation, warmth.
+- **Speed, transitions** (cut / crossfade / dip to black or white), fade in/out, **logo** overlay.
+- **Platforms:** TikTok, Reels, Shorts, YouTube, square, 4:5, each with its own size, loudness and safe zones.
+- **Chat editing:** every message makes a new version; undo; restore any version; a summary of what changed.
+
+## Run it
+
+```bash
+# needs ffmpeg on PATH (with libass), Python 3.11+
+pip install -r requirements.txt
+cp .env.example .env            # optional: add ANTHROPIC_API_KEY and the Supabase service key
+uvicorn server.app:app --port 8000
+# open http://localhost:8000 : upload a clip, wait for the first edit, then chat
+```
+
+Or with Docker: `docker build -t cutroom . && docker run -p 8000:8000 --env-file .env cutroom`
+
+Without a server:
+
+```bash
+python scripts/cutroom.py my_clip.mp4 -o edited.mp4 --say "karaoke captions, chill music, 30 seconds"
+```
+
+Tests (no network, no paid calls): `python -m pytest -q`
+
+## The two brains
+
+- **Claude** (`brain/claude.py`): used when `ANTHROPIC_API_KEY` is set. It sees the transcript (word ids + timings), the current recipe and the message, and answers with one tool call. About **$0.01 or less per message** for a one-minute video on Claude Sonnet 5.5 (~2.5k tokens in, ~300 out).
+- **Free local brain** (`brain/local.py`): rules for the common requests ("30 seconds", "karaoke captions", "no music", "cut the part where I say '…'", "at 0:12 cut that", "warmer", "square", "undo"…). Used when there is no key, and as a fallback if Claude is unreachable.
+
+## Storage
+
+With `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` set, projects, versions and messages go to the **Videoeditor** Supabase project (tables already created, see `supabase/migrations/`) and files go to its private `media` bucket. Without them, everything is saved under `.data/`.
+
+## API (also what the future MCP server wraps)
+
+| | |
+|---|---|
+| `POST /api/projects` | multipart `files[]` (+ `title`) → project; processing + first edit start automatically |
+| `GET /api/projects/{id}` | project, versions (with video/poster/SRT/VTT URLs), messages |
+| `POST /api/projects/{id}/chat` | `{"message": "make it 30 seconds"}` → reply + new version (renders in background) |
+| `POST /api/projects/{id}/versions` | `{"edl": {...}}` or `{"ops": [...]}`: manual/API edits |
+| `POST /api/projects/{id}/versions/{vid}/restore` | go back to any version |
+| `POST /api/projects/{id}/assets/logo` · `/assets/music` | upload a logo or your own music |
+| `GET /api/projects/{id}/transcript` | words, what's cut, the current plan |
+
+## Known V1 limits (honest list)
+
+- Music: three placeholder beds synthesised locally (upbeat, chill, cinematic) plus your own upload. A licensed library is the next step.
+- Rendering runs on CPU in the server process (about real-time for a 1080×1920 short on 2 cores). The queue is in-process; Trigger.dev/Modal workers come in V2 with the same job functions.
+- Speech-to-text model `small.en` is English-only; set `CUTROOM_WHISPER_MODEL=small` for other languages.
+- The UI is deliberately ugly. It exists to see the engine work.

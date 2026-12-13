@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.env
+.data/
+.models/
+assets/music/*.m4a
+assets/music/*.wav
+*.mp4
+*.mov
+!assets/**/*.mp4
+.venv/
